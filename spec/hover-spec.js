@@ -1514,6 +1514,45 @@ describe("hover", () => {
       );
     });
 
+    it("spaces the next element after a provider's pre while preserving separator spacing", async () => {
+      const built = document.createElement("div");
+      built.innerHTML = `
+        <section>
+          <pre>Example</pre>
+          <!-- Comments are skipped when finding an element's next sibling. -->
+          <p>Documentation</p>
+          <p>More documentation</p>
+          <pre>Another example</pre>
+          <hr>
+          <pre>Last block</pre>
+        </section>
+      `;
+      addHoverProvider(async () => ({ contents: { render: () => built } }));
+
+      lumine.commands.dispatch(editorView, "hover:toggle");
+      await microtasks();
+      editorView.getComponent().updateSync();
+
+      const paragraph = built.querySelector("p");
+      const separator = built.querySelector("hr");
+      expect(Array.from(built.querySelectorAll(".hover-after-pre"))).toEqual([
+        paragraph,
+        separator,
+      ]);
+      expect(Number.parseFloat(getComputedStyle(paragraph).marginTop)).toBeCloseTo(
+        Number.parseFloat(getComputedStyle(document.documentElement).fontSize) / 2,
+      );
+      const separatorStyle = getComputedStyle(separator);
+      expect(Number.parseFloat(separatorStyle.marginTop)).toBeCloseTo(
+        Number.parseFloat(separatorStyle.fontSize) * 0.6,
+      );
+
+      paragraph.classList.remove("hover-after-pre");
+      expect(getComputedStyle(paragraph).marginTop).toBe(
+        getComputedStyle(paragraph.nextElementSibling).marginTop,
+      );
+    });
+
     it("preserves tooltip scrolling, prose padding, plain-text breaks and overlay colors", async () => {
       addHoverProvider(async () => ({
         contents: { kind: "markdown", value: "```text\nexample\n```\n\nDocumentation." },
@@ -1987,12 +2026,13 @@ describe("hover", () => {
       const decorations = overlayDecorations(editor);
       expect(decorations.length).toBe(1);
       const item = decorations[0].getProperties().item;
-      expect(item.querySelector(".hover-signature").textContent).toBe(
-        "add(a: number, b: number): number",
-      );
+      const signature = item.querySelector(".hover-signature");
+      expect(signature.textContent).toBe("add(a: number, b: number): number");
       expect(item.querySelector(".hover-active-parameter").textContent).toBe("a: number");
       // The active parameter's documentation is rendered as markdown.
-      expect(item.querySelector("strong").textContent).toBe("first");
+      const documentation = signature.nextElementSibling;
+      expect(documentation.classList).toContain("hover-after-pre");
+      expect(documentation.querySelector("strong").textContent).toBe("first");
       // The signature documentation is excluded by default.
       expect(item.textContent).not.toContain("Adds two numbers.");
     });

@@ -178,7 +178,8 @@ lumine-overlay[data-overlay-position="above"] {
   word-break: normal;
 }
 
-.hover-overlay-view pre + * {
+/* Separators and embedded editors keep their own margins. */
+.hover-overlay-view :where(.hover-after-pre) {
   margin-top: 0.5rem;
 }
 
