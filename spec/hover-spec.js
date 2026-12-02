@@ -1383,6 +1383,8 @@ describe("hover", () => {
       const otherView = lumine.views.getView(otherEditor);
       editorView.focus();
       await microtasks();
+      // Keep the first row in the inactive pane's viewport.
+      otherView.setScrollTop(0);
 
       const hover = jasmine.createSpy("hover").and.resolveTo({
         range: [
