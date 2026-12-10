@@ -626,6 +626,76 @@ describe("hover", () => {
   });
 
   describe("shared context help lifecycle", () => {
+    for (const [serviceName, property, setter] of [
+      ["context-help.registry", "contextHelp", "setContextHelp"],
+      ["context-help.panel", "contextHelpPanel", "setContextHelpPanel"],
+    ]) {
+      it(`restores the previous ${serviceName} registration when the newest leaves`, () => {
+        const hub = lumine.packages.serviceHub;
+        const manager = mainModule.overlayManager;
+        const original = manager[property];
+        const first = {};
+        const second = {};
+        const older = hub.provide(serviceName, "1.0.0", first);
+        const newer = hub.provide(serviceName, "1.0.0", second);
+        disposables.add(older, newer);
+
+        expect(manager[property]).toBe(second);
+        newer.dispose();
+        expect(manager[property]).toBe(first);
+        older.dispose();
+        expect(manager[property]).toBe(original);
+      });
+
+      it(`keeps ${serviceName} bound until the last registration of a shared value leaves`, () => {
+        const hub = lumine.packages.serviceHub;
+        const manager = mainModule.overlayManager;
+        const original = manager[property];
+        const shared = {};
+        const first = hub.provide(serviceName, "1.0.0", shared);
+        disposables.add(first);
+        const update = spyOn(manager, setter).and.callThrough();
+        const second = hub.provide(serviceName, "1.0.0", shared);
+        const third = hub.provide(serviceName, "1.0.0", shared);
+        disposables.add(second, third);
+
+        first.dispose();
+        third.dispose();
+        expect(manager[property]).toBe(shared);
+        expect(update).not.toHaveBeenCalled();
+
+        second.dispose();
+        expect(manager[property]).toBe(original);
+        expect(update).toHaveBeenCalledOnceWith(original);
+      });
+    }
+
+    it("keeps the newest registry when cancelling a request publishes another provider", async () => {
+      const hub = lumine.packages.serviceHub;
+      const manager = mainModule.overlayManager;
+      const replacement = {};
+      const latest = {};
+      const pending = {
+        request: (_editor, _position, { signal }) =>
+          new Promise((resolve) => {
+            signal.addEventListener(
+              "abort",
+              () => {
+                disposables.add(hub.provide("context-help.registry", "1.0.0", latest));
+                resolve(null);
+              },
+              { once: true },
+            );
+          }),
+      };
+      disposables.add(hub.provide("context-help.registry", "1.0.0", pending));
+      const hover = manager.showHoverOverlay(editor, [0, 0]);
+
+      disposables.add(hub.provide("context-help.registry", "1.0.0", replacement));
+      await hover;
+      expect(manager.contextHelp).toBe(latest);
+    });
+
     it("does not mount a request that completes after dismissal", async () => {
       let resolveHelp;
       let signal;
