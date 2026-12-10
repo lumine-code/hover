@@ -967,6 +967,20 @@ describe("hover", () => {
   });
 
   describe("registered embedded editors", () => {
+    it("moves signature help from another editor to the fragment supplied by the service", async () => {
+      const fragment = addRegisteredEditor();
+      const provider = addSignatureProvider();
+      const service = mainModule.provideHover();
+
+      await service.toggleSignatureHelp(editor);
+      expect(overlayItem(editor)).not.toBeNull();
+      await service.toggleSignatureHelp(fragment.editor);
+
+      expect(provider.getSignature.calls.mostRecent().args[0]).toBe(fragment.editor);
+      expect(overlayItem(editor)).toBeNull();
+      expect(overlayItem(fragment.editor)).not.toBeNull();
+    });
+
     it("shows pointer and command hover in a fragment editor outside a workspace pane", async () => {
       const fragment = addRegisteredEditor();
       const hover = jasmine.createSpy("hover").and.resolveTo({

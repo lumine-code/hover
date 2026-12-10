@@ -59,6 +59,7 @@ The overlay appearance can be tweaked from your `styles.css`:
 
 ## Services
 
+- [`hover`](docs/hover.md) is provided to toggle hover tooltips and signature help for a specific text editor.
 - `context-help.registry`: consumed to request and render documentation and other help for a buffer position.
 - `context-help.panel`: consumed to open the current tooltip result in Documentation View.
 - [`hover.signature-provider`](docs/hover.signature-provider.md): consumed to request signature help while typing function arguments.

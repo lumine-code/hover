@@ -1,10 +1,12 @@
+const { Disposable } = require("lumine");
+
 describe("shared hover tracing and window-local presentations", () => {
   // Analysis fixtures use a real grammar; None deliberately disables this package.
   beforeEach(async () => {
     await lumine.packages.activatePackage("language-text");
   });
 
-  let main, providerLease;
+  let main, providerLease, serviceLease, service;
   const result = {
     signatures: [{ label: "call(value)", parameters: [{ label: "value" }] }],
     activeSignature: 0,
@@ -18,10 +20,71 @@ describe("shared hover tracing and window-local presentations", () => {
     lumine.config.set("hover.statusBar", true);
   });
   afterEach(async () => {
+    serviceLease?.dispose();
+    serviceLease = service = null;
     providerLease?.dispose();
+    providerLease = null;
     await lumine.packages.deactivatePackage("hover");
     await lumine.workspace.discardEditorWindows();
   });
+
+  function consumeHoverService() {
+    serviceLease = lumine.packages.serviceHub.consume("hover", "^1.0.0", (value) => {
+      service = value;
+      return new Disposable(() => (service = null));
+    });
+  }
+
+  it("uses the supplied editor's presentation for both service operations", async () => {
+    consumeHoverService();
+    const workspace = lumine.workspace;
+    const first = await workspace.open();
+    first.setText("call(value)");
+    const extra = await workspace.openEditorWindow({ show: false });
+    const second = workspace.buildTextEditor();
+    second.setText("call(value)");
+    extra.getEditorContainer().getActivePane().activateItem(second, { activatePane: true });
+
+    const local = main.overlayManager;
+    const remote = main.getManager(extra);
+    const localHover = spyOn(local, "showHoverOverlay");
+    const remoteHover = spyOn(remote, "showHoverOverlay").and.resolveTo();
+    await service.toggle(second);
+    expect(remoteHover).toHaveBeenCalledOnceWith(second, second.getCursorBufferPosition());
+    expect(localHover).not.toHaveBeenCalled();
+
+    const provider = { getSignature: jasmine.createSpy("signature").and.resolveTo(result) };
+    providerLease = main.consumeHoverSignature(provider);
+    await service.toggleSignatureHelp(first);
+    await service.toggleSignatureHelp(second);
+    expect(provider.getSignature.calls.allArgs().map(([editor]) => editor)).toEqual([
+      first,
+      second,
+    ]);
+    expect(remote.overlayEditor).toBe(second);
+    expect(local.overlayEditor).toBe(first);
+    await service.toggleSignatureHelp(second);
+    expect(remote.overlayElement).toBeNull();
+    expect(local.overlayEditor).toBe(first);
+  });
+
+  it("retires the service with its activation and publishes a new instance", async () => {
+    consumeHoverService();
+    const editor = await lumine.workspace.open();
+    const retired = service;
+    await lumine.packages.deactivatePackage("hover");
+    expect(service).toBeNull();
+    expect(retired.toggle(editor)).toBeUndefined();
+    main = (await lumine.packages.activatePackage("hover")).mainModule;
+    expect(service).not.toBe(retired);
+    const showHover = spyOn(main.overlayManager, "showHoverOverlay").and.resolveTo();
+    expect(retired.toggle(editor)).toBeUndefined();
+    expect(retired.toggleSignatureHelp(editor)).toBeUndefined();
+    expect(showHover).not.toHaveBeenCalled();
+    await service.toggle(editor);
+    expect(showHover).toHaveBeenCalledOnceWith(editor, editor.getCursorBufferPosition());
+  });
+
   it("shares trace while keeping signature overlays, selection and dismissal local", async () => {
     const workspace = lumine.workspace;
     const first = await workspace.open();

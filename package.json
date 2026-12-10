@@ -39,6 +39,11 @@
     "format:check": "prettier --check ."
   },
   "providedServices": {
+    "hover": {
+      "versions": {
+        "1.0.0": "provideHover"
+      }
+    },
     "background-tips.provider": {
       "versions": {
         "1.0.0": "provideBackgroundTips"
