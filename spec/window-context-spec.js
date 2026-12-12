@@ -171,6 +171,59 @@ describe("shared hover tracing and window-local presentations", () => {
     expect(main.getManager(extra).trace).toBeTrue();
   });
 
+  it("coalesces hover measurement and waits for the latest placement before revealing", async () => {
+    const editor = await lumine.workspace.open();
+    editor.setText("hover");
+    const manager = main.overlayManager;
+    const { domWindow } = manager;
+    const frames = [];
+    const request = spyOn(domWindow, "requestAnimationFrame").and.callFake((callback) =>
+      frames.push(callback),
+    );
+    let align;
+    const observer = { observe: jasmine.createSpy(), disconnect: jasmine.createSpy() };
+    spyOn(domWindow, "ResizeObserver").and.callFake(function (callback) {
+      align = callback;
+      return observer;
+    });
+    const reflow = spyOn(editor.getElement().getComponent(), "scheduleUpdate");
+    const element = manager.document.createElement("div");
+    let width = 80;
+    Object.defineProperty(element, "offsetWidth", { get: () => width });
+    manager.mountOverlay(editor, null, [0, 0], element, { type: "hover", highlight: false });
+
+    try {
+      expect(observer.observe).toHaveBeenCalledOnceWith(element);
+      align();
+      width = 120;
+      align();
+      expect(request).toHaveBeenCalledTimes(1);
+      frames[0](1);
+
+      width = 160;
+      align();
+      expect(request).toHaveBeenCalledTimes(2);
+      frames[1](2);
+      expect(element.style.visibility).toBe("hidden");
+      // Animated provider content can keep changing width every frame.
+      // Repositioning it must not keep the controls hidden indefinitely.
+      width = 180;
+      align();
+      expect(request).toHaveBeenCalledTimes(3);
+      frames[2](3);
+      expect(element.style.visibility).toBe("");
+
+      reflow.calls.reset();
+      width = 200;
+      align();
+      expect(reflow).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledTimes(3);
+    } finally {
+      manager.unmountOverlay();
+    }
+    expect(observer.disconnect).toHaveBeenCalledTimes(1);
+  });
+
   it("cancels unrevealed hover frames before its source pane is attached", async () => {
     const editor = await lumine.workspace.open();
     editor.setText("hover");
@@ -191,5 +244,6 @@ describe("shared hover tracing and window-local presentations", () => {
     const count = frames.length;
     for (const callback of frames.slice()) callback();
     expect(frames.length).toBe(count);
+    expect(element.style.visibility).toBe("hidden");
   });
 });
