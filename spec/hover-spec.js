@@ -1385,10 +1385,12 @@ describe("hover", () => {
       });
 
       it("keeps the tooltip while its text is selected", () => {
-        selectTooltipContents();
+        const selection = selectTooltipContents();
+        const read = spyOn(selection, "toString").and.callThrough();
         movePointerTo(outside);
         advanceClock(hideDelay * 2);
         expect(overlayDecorations(editor).length).toBe(1);
+        expect(read).not.toHaveBeenCalled();
 
         // Once the selection is gone the pointer decides again.
         window.getSelection().removeAllRanges();
@@ -2092,6 +2094,30 @@ describe("hover", () => {
   }
 
   describe("signature help", () => {
+    it("reads a skipped closing character once and reuses it as a signature trigger", async () => {
+      editor.setText("add()");
+      editor.setCursorBufferPosition([0, 5]);
+      await microtasks();
+      const provider = addSignatureProvider({ triggerCharacters: () => new Set([")"]) });
+      const read = spyOn(editor, "getTextInBufferRange").and.callThrough();
+      const snapshot = spyOn(editor.getBuffer(), "getTextSnapshot").and.callThrough();
+
+      mainModule.overlayManager.checkSignatureCursorMove({
+        cursor: editor.getLastCursor(),
+        oldBufferPosition: new Point(0, 4),
+        newBufferPosition: new Point(0, 5),
+      });
+
+      expect(read).toHaveBeenCalledOnceWith(new Range([0, 4], [0, 5]));
+      expect(snapshot).not.toHaveBeenCalled();
+      expect(provider.getSignature).toHaveBeenCalledOnceWith(editor, new Point(0, 5), {
+        triggerKind: 2,
+        triggerCharacter: ")",
+        isRetrigger: false,
+      });
+      await microtasks();
+    });
+
     it("shows the active signature when a trigger character is typed", async () => {
       const provider = addSignatureProvider();
       editor.setText("add");

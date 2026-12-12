@@ -109,8 +109,9 @@ describe("shared hover tracing and window-local presentations", () => {
     const selection = extra.getDocument().defaultView.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
-    expect(remote.overlaySelection()).toBe("call(value)");
-    expect(local.overlaySelection()).toBe("");
+    expect(remote.overlaySelection()).toBe(selection);
+    expect(remote.overlaySelection().toString()).toBe("call(value)");
+    expect(local.overlaySelection()).toBeNull();
     await lumine.commands.dispatch(extra.getElement(), "hover:toggle-trace");
     expect(local.trace).toBe(false);
     expect(remote.trace).toBe(false);
