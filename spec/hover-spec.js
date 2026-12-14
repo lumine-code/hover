@@ -1619,6 +1619,7 @@ describe("hover", () => {
       expect(pre.scrollLeft).toBeGreaterThan(0);
       expect(item.querySelector(".hover-overlay-view").scrollLeft).toBe(0);
       mainModule.overlayManager.unmountOverlay();
+      await frames();
       expect(pre.classList.contains("lumine-scrollport")).toBeFalse();
     });
 
@@ -2009,6 +2010,7 @@ describe("hover", () => {
           expect(editorWheel).not.toHaveBeenCalled();
           expect(overlayItem(editor)).toBe(item);
           lumine.commands.dispatch(editorView, "hover:dismiss");
+          await frames();
           expect(item.querySelector(".lumine-scrollbar-overlay")).toBeNull();
           expect(content.classList.contains("lumine-scrollport")).toBeFalse();
         } finally {
