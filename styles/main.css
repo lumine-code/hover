@@ -6,6 +6,11 @@
   color: var(--text-color-success);
 }
 
+/* Keep the popup above pane and dock resize grips, alongside other editor popups. */
+lumine-overlay.hover-overlay {
+  z-index: 12;
+}
+
 .hover-overlay-view-container {
   --hover-arrow-size: 6px;
   --context-help-border-color: var(--overlay-border-color);

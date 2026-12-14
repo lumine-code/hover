@@ -1600,6 +1600,69 @@ describe("hover", () => {
       );
     });
 
+    it("uses a separate horizontal scrollbar for a wide provider code block", async () => {
+      const pre = document.createElement("pre");
+      pre.style.cssText = "width: 160px; white-space: pre; overflow: auto";
+      pre.textContent = "example".repeat(100);
+      addHoverProvider(async () => ({ contents: { render: () => pre } }));
+      await mainModule.overlayManager.showHoverOverlay(editor, new Point(0, 0));
+      const item = overlayItem(editor);
+      editorView.getComponent().updateSync();
+      await waitForFrames(() => pre.classList.contains("lumine-scrollport"), { frames: 30 });
+      const selector = ".horizontal.is-scrollable > .scrollbar-thumb";
+      await waitForFrames(() => item.querySelector(selector)?.getClientRects().length, {
+        frames: 30,
+      });
+      const thumb = item.querySelector(selector);
+      expect(getComputedStyle(thumb).cursor).toBe("default");
+      thumb.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 50 }));
+      expect(pre.scrollLeft).toBeGreaterThan(0);
+      expect(item.querySelector(".hover-overlay-view").scrollLeft).toBe(0);
+      mainModule.overlayManager.unmountOverlay();
+      expect(pre.classList.contains("lumine-scrollport")).toBeFalse();
+    });
+
+    for (const split of ["splitRight", "splitDown"]) {
+      it(`takes pointer input above the pane divider after ${split}`, async () => {
+        const workspace = lumine.workspace.getElement();
+        const previousStyle = workspace.style.cssText;
+        workspace.style.cssText = "position:fixed;inset:0;width:560px;height:220px";
+        const pane = lumine.workspace.paneForItem(editor);
+        const other = pane[split]({ activate: false });
+        disposables.add(
+          new Disposable(() => {
+            other.destroy();
+            workspace.style.cssText = previousStyle;
+          }),
+        );
+        const handle = pane.getElement().nextElementSibling;
+        editor.setText(" ".repeat(16) + "add");
+        editor.setCursorBufferPosition([0, 16]);
+        await frames();
+        addHoverProvider(async () => ({
+          contents: { kind: "plaintext", value: "Documentation for add. ".repeat(100) },
+        }));
+        await mainModule.overlayManager.showHoverOverlay(editor, editor.getCursorBufferPosition());
+        const item = overlayItem(editor);
+        // Leave part of each divider exposed beside the popup.
+        item.style.width = "240px";
+        await frames(4);
+        const box = item.getBoundingClientRect();
+        const divider = handle.getBoundingClientRect();
+        const x = split === "splitRight" ? divider.left : box.left + 30;
+        const y = split === "splitDown" ? divider.top : box.top + 40;
+        expect(item.contains(document.elementFromPoint(x, y))).toBeTrue();
+        const outside =
+          split === "splitRight"
+            ? document.elementFromPoint(x, divider.top + 5)
+            : document.elementFromPoint(divider.right - 5, y);
+        expect(outside).toBe(handle);
+        mainModule.overlayManager.unmountOverlay();
+        editorView.getComponent().updateSync();
+        expect(document.elementFromPoint(x, y)).toBe(handle);
+      });
+    }
+
     it("spaces the next element after a provider's pre while preserving separator spacing", async () => {
       const built = document.createElement("div");
       built.innerHTML = `
@@ -1906,6 +1969,51 @@ describe("hover", () => {
         const properties = overlayDecorations(editor)[0].getProperties();
         expect(properties.side).toBe("above");
         expect(properties.lockSide).toBe(true);
+      });
+
+      it("highlights the shared scrollbar thumb under the pointer and removes it on dismissal", async () => {
+        // The spec workspace has zero height by default, so Chromium would
+        // hit the document body even with the tooltip in the viewport.
+        const workspace = lumine.workspace.getElement();
+        const previousHeight = workspace.style.height;
+        workspace.style.height = "100vh";
+        disposables.add(new Disposable(() => (workspace.style.height = previousHeight)));
+        const { ipcRenderer } = require("electron");
+        const move = (x, y) =>
+          ipcRenderer.invoke("lumine:window", "sendInputEvent", { type: "mouseMove", x, y });
+        const selector =
+          ":scope > .lumine-scrollbar-overlay.is-gutter > .vertical.is-scrollable > .scrollbar-thumb";
+        await waitForFrames(() => item.querySelector(selector)?.getClientRects().length, {
+          frames: 30,
+          description: "scrollbar",
+        });
+        const thumb = item.querySelector(selector);
+        const rect = thumb.getBoundingClientRect();
+        const x = Math.round(rect.left + rect.width / 2);
+        const y = Math.round(rect.top + rect.height / 2);
+        expect(getComputedStyle(thumb).cursor).toBe("default");
+        expect(getComputedStyle(content).userSelect).toBe("text");
+        item.style.setProperty("--scrollbar-color-editor-hover", "rgb(10, 20, 30)");
+        try {
+          await move(x - 30, y);
+          await waitForFrames(() => !thumb.matches(":hover"), { frames: 30 });
+          expect(getComputedStyle(thumb).backgroundColor).not.toBe("rgb(10, 20, 30)");
+          await move(x, y);
+          await waitForFrames(() => thumb.matches(":hover"), {
+            frames: 30,
+            description: "pointer over thumb",
+          });
+          expect(getComputedStyle(thumb).backgroundColor).toBe("rgb(10, 20, 30)");
+          wheel(20, 0, thumb);
+          expect(content.scrollTop).toBeGreaterThan(0);
+          expect(editorWheel).not.toHaveBeenCalled();
+          expect(overlayItem(editor)).toBe(item);
+          lumine.commands.dispatch(editorView, "hover:dismiss");
+          expect(item.querySelector(".lumine-scrollbar-overlay")).toBeNull();
+          expect(content.classList.contains("lumine-scrollport")).toBeFalse();
+        } finally {
+          await move(1, 1);
+        }
       });
 
       it("keeps its initial side while open and chooses again after reopening", async () => {
