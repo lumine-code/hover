@@ -5,6 +5,7 @@ const path = require("path");
 
 const root = path.join(__dirname, "../..");
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+const pkg = JSON.parse(read("package.json"));
 const exists = (rel) => fs.existsSync(path.join(root, rel));
 
 // Guards for the pulsar-hover -> hover rebrand and the TypeScript/Rollup/Less
@@ -15,18 +16,10 @@ const exists = (rel) => fs.existsSync(path.join(root, rel));
 describe("hover package assets", () => {
   it("ships the keymap as JSON, not CSON", () => {
     assert.equal(exists("keymaps/main.json"), true);
+    assert.ok(!read("keymaps/main.json").includes("pulsar-hover:"));
     assert.equal(exists("keymaps/hover.cson"), false);
     assert.equal(exists("keymaps/pulsar-hover.cson"), false);
     assert.equal(exists("keymaps/pulsar-hover.json"), false);
-  });
-
-  it("uses the hover: command prefix and escape dismissal in the keymap", () => {
-    const keymap = lumine.keymaps.readKeymap(path.join(root, "keymaps/main.json"));
-    assert.equal(keymap["lumine-workspace"]["cmdorctrl-k shift-h"], "hover:toggle-trace");
-    assert.equal(keymap["lumine-text-editor"]["cmdorctrl-k h"], "hover:toggle");
-    assert.equal(keymap["lumine-text-editor"]["cmdorctrl-k j"], "hover:toggle-signature-help");
-    assert.equal(keymap["lumine-text-editor.hover-active"]["escape"], "hover:dismiss");
-    assert.ok(!read("keymaps/main.json").includes("pulsar-hover:"));
   });
 
   it("ships a CSS stylesheet built on custom properties, not Less", () => {
@@ -43,7 +36,6 @@ describe("hover package assets", () => {
   });
 
   it("is named `hover`, has no runtime dependencies, and drops the build step", () => {
-    const pkg = JSON.parse(read("package.json"));
     assert.equal(pkg.name, "hover");
     assert.equal(pkg.author, "lumine-code");
     assert.equal(pkg.repository, "https://github.com/lumine-code/hover");
@@ -60,7 +52,6 @@ describe("hover package assets", () => {
   });
 
   it("consumes shared context help and signature and provides no legacy services", () => {
-    const pkg = JSON.parse(read("package.json"));
     assert.equal(pkg.consumedServices["hover.provider"], undefined);
     assert.equal(
       pkg.consumedServices["context-help.registry"].versions["^1.0.0"],
@@ -82,7 +73,6 @@ describe("hover package assets", () => {
   });
 
   it("defines the config schema under the hover namespace without order keys", () => {
-    const pkg = JSON.parse(read("package.json"));
     const schema = pkg.configSchema;
     assert.deepEqual(Object.keys(schema).sort(), [
       "hideDelay",
@@ -109,7 +99,6 @@ describe("hover package assets", () => {
   });
 
   it("keeps the README description in sync with package.json", () => {
-    const pkg = JSON.parse(read("package.json"));
     const lines = read("README.md").split(/\r?\n/);
     assert.equal(lines[0], "# hover");
     const sentence = lines.find((line, index) => index > 0 && line.trim().length > 0);

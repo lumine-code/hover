@@ -51,10 +51,9 @@ describe("shared hover tracing and window-local presentations", () => {
     const localHover = t.mock.method(local, "showHoverOverlay", () => {});
     const remoteHover = t.mock.method(remote, "showHoverOverlay", async () => {});
     await service.toggle(second);
-    assert.deepEqual(
-      remoteHover.mock.calls.map((call) => call.arguments),
-      [[second, second.getCursorBufferPosition()]],
-    );
+    assert.deepEqual(globalThis.callArgs(remoteHover), [
+      [second, second.getCursorBufferPosition()],
+    ]);
     assert.equal(localHover.mock.callCount(), 0);
 
     const provider = {
@@ -64,7 +63,7 @@ describe("shared hover tracing and window-local presentations", () => {
     await service.toggleSignatureHelp(first);
     await service.toggleSignatureHelp(second);
     assert.deepEqual(
-      provider.getSignature.mock.calls.map((call) => call.arguments).map(([editor]) => editor),
+      globalThis.callArgs(provider.getSignature).map(([editor]) => editor),
       [first, second],
     );
     assert.equal(remote.overlayEditor, second);
@@ -88,10 +87,7 @@ describe("shared hover tracing and window-local presentations", () => {
     assert.equal(retired.toggleSignatureHelp(editor), undefined);
     assert.equal(showHover.mock.callCount(), 0);
     await service.toggle(editor);
-    assert.deepEqual(
-      showHover.mock.calls.map((call) => call.arguments),
-      [[editor, editor.getCursorBufferPosition()]],
-    );
+    assert.deepEqual(globalThis.callArgs(showHover), [[editor, editor.getCursorBufferPosition()]]);
   });
 
   it("shares trace while keeping signature overlays, selection and dismissal local", async (t) => {
@@ -204,10 +200,7 @@ describe("shared hover tracing and window-local presentations", () => {
     manager.mountOverlay(editor, null, [0, 0], element, { type: "hover", highlight: false });
 
     try {
-      assert.deepEqual(
-        observer.observe.mock.calls.map((call) => call.arguments),
-        [[element]],
-      );
+      assert.deepEqual(globalThis.callArgs(observer.observe), [[element]]);
       align();
       width = 120;
       align();

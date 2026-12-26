@@ -38,10 +38,7 @@ describe("hover status action menu", () => {
     assert.equal(remote.trace, true);
     assert.equal(dispatch.mock.callCount(), 0);
     element.click();
-    assert.deepEqual(
-      dispatch.mock.calls.map((call) => call.arguments),
-      [[extra.getElement(), menu()[0].command]],
-    );
+    assert.deepEqual(globalThis.callArgs(dispatch), [[extra.getElement(), menu()[0].command]]);
     assert.equal(remote.trace, false);
     assert.equal(menu()[0].checked, false);
     assert.equal(local.trace, false);

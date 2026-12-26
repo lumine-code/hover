@@ -1,0 +1,415 @@
+const { describe, it, beforeEach, afterEach } = require("node:test");
+const assert = require("node:assert/strict");
+const { Disposable } = require("lumine");
+const windowService = require("../../spec/helpers/window-service");
+const { packageRoot, overlayItem, microtasks, openHover } = require("./hover-fixture");
+
+let editor,
+  editorView,
+  disposables,
+  showDelay,
+  mainModule,
+  timers,
+  addHoverProvider,
+  addSignatureProvider,
+  addRegisteredEditor,
+  pixelFor,
+  pointerHitTesting,
+  dispose;
+beforeEach(async (t) => {
+  ({
+    editor,
+    editorView,
+    disposables,
+    showDelay,
+    mainModule,
+    timers,
+    addHoverProvider,
+    addSignatureProvider,
+    addRegisteredEditor,
+    pixelFor,
+    pointerHitTesting,
+    dispose,
+  } = await openHover(t));
+});
+afterEach(() => dispose?.());
+
+describe("trace mode", () => {
+  it("takes its initial state from config and resets the workspace override on activation", async () => {
+    lumine.config.set("hover.trace", false);
+    await lumine.packages.deactivatePackage("hover");
+    mainModule = (await lumine.packages.activatePackage(packageRoot)).mainModule;
+    assert.equal(mainModule.overlayManager.trace, false);
+
+    mainModule.overlayManager.toggleTrace();
+    assert.equal(mainModule.overlayManager.trace, true);
+    assert.equal(lumine.config.get("hover.trace"), false);
+
+    await lumine.packages.deactivatePackage("hover");
+    mainModule = (await lumine.packages.activatePackage(packageRoot)).mainModule;
+    assert.equal(mainModule.overlayManager.trace, false);
+  });
+
+  it("uses config changes to replace the local override", () => {
+    assert.equal(mainModule.overlayManager.trace, true);
+    mainModule.overlayManager.toggleTrace();
+    assert.equal(mainModule.overlayManager.trace, false);
+    assert.equal(lumine.config.get("hover.trace"), true);
+
+    lumine.config.set("hover.trace", false);
+    mainModule.overlayManager.toggleTrace();
+    assert.equal(mainModule.overlayManager.trace, true);
+    assert.equal(lumine.config.get("hover.trace"), false);
+
+    lumine.config.set("hover.trace", true);
+    assert.equal(mainModule.overlayManager.trace, true);
+    lumine.config.set("hover.trace", false);
+    assert.equal(mainModule.overlayManager.trace, false);
+  });
+
+  it("cancels pointer rest when disabled and resumes tracking when enabled", async (t) => {
+    timers.enable({ apis: ["setTimeout"] });
+    const pointer = pointerHitTesting();
+    const response = {
+      contents: { kind: "markdown", value: "pointer docs" },
+    };
+    const hover = t.mock.fn(async () => response);
+    addHoverProvider(hover);
+    const point = pixelFor([0, 1]);
+    pointer.moveTo(point);
+    mainModule.overlayManager.toggleTrace();
+    timers.tick(showDelay);
+    await microtasks();
+    assert.equal(hover.mock.callCount(), 0);
+
+    pointer.moveTo(point);
+    timers.tick(showDelay);
+    await microtasks();
+    assert.equal(hover.mock.callCount(), 0);
+
+    mainModule.overlayManager.toggleTrace();
+    await microtasks();
+    assert.equal(hover.mock.callCount(), 1);
+    assert.ok(overlayItem(editor).textContent.includes("pointer docs"));
+    timers.tick(showDelay);
+    await microtasks();
+    assert.equal(hover.mock.callCount(), 1);
+  });
+
+  it("rejects a pointer answer even after tracking is enabled again", async () => {
+    timers.enable({ apis: ["setTimeout"] });
+    const pointer = pointerHitTesting();
+    const requests = [];
+    addHoverProvider(
+      (_editor, _position, context) =>
+        new Promise((resolve) => {
+          requests.push({ resolve, signal: context.signal });
+        }),
+    );
+    pointer.moveTo(pixelFor([0, 1]));
+    timers.tick(showDelay);
+    await microtasks();
+    assert.equal(requests.length, 1);
+
+    mainModule.overlayManager.toggleTrace();
+    assert.equal(requests[0].signal.aborted, true);
+    mainModule.overlayManager.toggleTrace();
+    await microtasks();
+    assert.equal(requests.length, 2);
+    requests[0].resolve({ contents: { kind: "markdown", value: "stale pointer docs" } });
+    await microtasks();
+    assert.equal(overlayItem(editor), null);
+    requests[1].resolve({ contents: { kind: "markdown", value: "current pointer docs" } });
+    await microtasks();
+    assert.ok(overlayItem(editor).textContent.includes("current pointer docs"));
+    assert.ok(!overlayItem(editor).textContent.includes("stale pointer docs"));
+  });
+
+  it("immediately requests help at the latest pointer position when enabled", async (t) => {
+    const pointer = pointerHitTesting();
+    lumine.config.set("hover.trace", false);
+    const response = {
+      contents: { kind: "markdown", value: "latest symbol docs" },
+    };
+    const hover = t.mock.fn(async () => response);
+    addHoverProvider(hover);
+    pointer.moveTo(pixelFor([0, 0]));
+    pointer.moveTo(pixelFor([0, 2]));
+    assert.equal(hover.mock.callCount(), 0);
+
+    lumine.commands.dispatch(lumine.views.getView(lumine.workspace), "hover:toggle-trace");
+    await microtasks();
+    assert.equal(hover.mock.callCount(), 1);
+    const [hoveredEditor, position] = hover.mock.calls.at(-1).arguments;
+    assert.equal(hoveredEditor, editor);
+    assert.equal(position.isEqual([0, 2]), true);
+    assert.ok(overlayItem(editor).textContent.includes("latest symbol docs"));
+    assert.equal(lumine.config.get("hover.trace"), false);
+  });
+
+  it("uses the editor reached while tracking was disabled instead of the previous one", async (t) => {
+    const pointer = pointerHitTesting();
+    const fragment = addRegisteredEditor();
+    lumine.config.set("hover.trace", false);
+    const response = {
+      contents: { kind: "markdown", value: "fragment docs" },
+    };
+    const hover = t.mock.fn(async () => response);
+    addHoverProvider(hover);
+    pointer.moveTo(pixelFor([0, 1]));
+    pointer.moveTo(pixelFor([0, 2], fragment.editor), fragment.editor);
+
+    lumine.commands.dispatch(lumine.views.getView(lumine.workspace), "hover:toggle-trace");
+    await microtasks();
+    assert.equal(hover.mock.callCount(), 1);
+    const [hoveredEditor, position] = hover.mock.calls.at(-1).arguments;
+    assert.equal(hoveredEditor, fragment.editor);
+    assert.equal(position.isEqual([0, 2]), true);
+    assert.ok(overlayItem(fragment.editor).textContent.includes("fragment docs"));
+    assert.equal(overlayItem(editor), null);
+  });
+
+  it("immediately closes a visible hover when tracking is disabled", async () => {
+    timers.enable({ apis: ["setTimeout"] });
+    const pointer = pointerHitTesting();
+    addHoverProvider(async () => ({ contents: { kind: "markdown", value: "pointer docs" } }));
+    pointer.moveTo(pixelFor([0, 1]));
+    timers.tick(showDelay);
+    await microtasks();
+    assert.notEqual(overlayItem(editor), null);
+
+    lumine.commands.dispatch(lumine.views.getView(lumine.workspace), "hover:toggle-trace");
+    assert.equal(overlayItem(editor), null);
+    assert.equal(editorView.classList.contains("hover-active"), false);
+  });
+
+  it("cancels pending hover without closing visible signature help", async () => {
+    addSignatureProvider();
+    lumine.commands.dispatch(editorView, "hover:toggle-signature-help");
+    await microtasks();
+    const signature = overlayItem(editor);
+    assert.notEqual(signature.querySelector(".hover-signature"), null);
+    let resolveHelp;
+    let signal;
+    addHoverProvider(
+      (_editor, _position, context) =>
+        new Promise((resolve) => {
+          resolveHelp = resolve;
+          signal = context.signal;
+        }),
+    );
+    editor.setCursorBufferPosition([0, 1]);
+    await microtasks();
+    assert.equal(overlayItem(editor), signature);
+    lumine.commands.dispatch(editorView, "hover:toggle");
+    await microtasks();
+    assert.notEqual(resolveHelp, undefined);
+    assert.notEqual(signal, undefined);
+
+    lumine.commands.dispatch(lumine.views.getView(lumine.workspace), "hover:toggle-trace");
+    assert.equal(signal.aborted, true);
+    assert.equal(overlayItem(editor), signature);
+    resolveHelp({ contents: { kind: "markdown", value: "late hover docs" } });
+    await microtasks();
+    assert.equal(overlayItem(editor), signature);
+    assert.ok(!signature.textContent.includes("late hover docs"));
+  });
+
+  it("keeps command and cursor hover available when tracking is disabled", async (t) => {
+    timers.enable({ apis: ["setTimeout"] });
+    lumine.config.set("hover.trace", false);
+    lumine.config.set("hover.showOnCursorMove", true);
+    const response = {
+      contents: { kind: "markdown", value: "cursor docs" },
+    };
+    const hover = t.mock.fn(async () => response);
+    addHoverProvider(hover);
+
+    lumine.commands.dispatch(editorView, "hover:toggle");
+    await microtasks();
+    assert.ok(overlayItem(editor).textContent.includes("cursor docs"));
+    lumine.commands.dispatch(editorView, "hover:dismiss");
+    hover.mock.resetCalls();
+
+    editor.setCursorBufferPosition([0, 2]);
+    timers.tick(showDelay);
+    await microtasks();
+    assert.equal(hover.mock.callCount(), 1);
+    assert.ok(overlayItem(editor).textContent.includes("cursor docs"));
+    assert.equal(mainModule.overlayManager.trace, false);
+  });
+
+  it("toggles once from workspace descendants without notifications when the icon is hidden", (t) => {
+    t.mock.method(lumine.notifications, "addInfo", () => {});
+    lumine.commands.dispatch(editorView, "hover:toggle-trace");
+    assert.equal(mainModule.overlayManager.trace, false);
+    assert.equal(lumine.notifications.addInfo.mock.callCount(), 0);
+    assert.equal(lumine.config.get("hover.trace"), true);
+
+    lumine.commands.dispatch(lumine.views.getView(lumine.workspace), "hover:toggle-trace");
+    assert.equal(mainModule.overlayManager.trace, true);
+    assert.equal(lumine.notifications.addInfo.mock.callCount(), 0);
+  });
+
+  it("dispatches the trace chord from an editor and a panel through the workspace keymap", () => {
+    const panelItem = document.createElement("div");
+    const control = document.createElement("button");
+    panelItem.appendChild(control);
+    const panel = lumine.workspace.addBottomPanel({ item: panelItem });
+    disposables.add(new Disposable(() => panel.destroy()));
+
+    for (const [target, trace] of [
+      [editorView, false],
+      [control, true],
+    ]) {
+      const primary = process.platform === "darwin" ? "cmd" : "ctrl";
+      const bindings = lumine.keymaps.findKeyBindings({
+        keystrokes: `${primary}-k shift-h`,
+        target,
+      });
+      assert.equal(
+        bindings.some(
+          ({ command, selector }) =>
+            command === "hover:toggle-trace" && selector === "lumine-workspace",
+        ),
+        true,
+      );
+      for (const [key, modifiers] of [
+        ["k", { [primary]: true }],
+        ["h", { shift: true }],
+      ])
+        lumine.keymaps.handleKeyboardEvent(
+          lumine.keymaps.constructor.buildKeydownEvent(key, { ...modifiers, target }),
+        );
+      assert.equal(mainModule.overlayManager.trace, trace);
+      assert.equal(lumine.config.get("hover.trace"), true);
+    }
+  });
+});
+
+describe("trace status bar", () => {
+  let statusBar;
+  let statusSubscription;
+  let tiles;
+  let tooltipDisposals;
+
+  beforeEach((t) => {
+    tiles = [];
+    tooltipDisposals = [];
+    statusBar = {
+      addRightTile: t.mock.fn(({ item }) => {
+        globalThis.attachToDOM(item);
+        const tile = {
+          item,
+          destroy: t.mock.fn(() => item.remove()),
+        };
+        tiles.push(tile);
+        return tile;
+      }),
+    };
+    t.mock.method(lumine.tooltips, "add", () => {
+      const dispose = t.mock.fn();
+      tooltipDisposals.push(dispose);
+      return new Disposable(dispose);
+    });
+    statusSubscription = mainModule.consumeStatusBar(windowService(statusBar));
+    disposables.add(statusSubscription);
+  });
+
+  it("shows an optional right-side icon whose state follows local and config changes", () => {
+    assert.equal(lumine.config.get("hover.statusBar"), false);
+    assert.equal(statusBar.addRightTile.mock.callCount(), 0);
+    lumine.config.set("hover.statusBar", true);
+    assert.equal(statusBar.addRightTile.mock.callCount(), 1);
+    const item = tiles[0].item;
+    assert.equal(statusBar.addRightTile.mock.calls.at(-1).arguments[0].priority, 245);
+    assert.equal(item.matches("status-bar-tile.hover-trace-status.active"), true);
+    assert.notEqual(item.querySelector(".icon.is-icon-only.icon-light-bulb"), null);
+    assert.equal(item.textContent, "");
+    assert.match(item.getAttribute("aria-label"), /enabled/i);
+    assert.equal(lumine.tooltips.add.mock.calls.at(-1).arguments[0], item);
+    const tooltip = lumine.tooltips.add.mock.calls.at(-1).arguments[1];
+    assert.equal(tooltip.title(), "Mouse hover tooltips on. Click to toggle.");
+    assert.equal(tooltip.keyBindingCommand, "hover:toggle-trace");
+    assert.equal(tooltip.keyBindingExtra, undefined);
+
+    item.click();
+    assert.equal(mainModule.overlayManager.trace, false);
+    assert.equal(lumine.config.get("hover.trace"), true);
+    assert.equal(item.classList.contains("active"), false);
+    assert.match(item.getAttribute("aria-label"), /disabled/i);
+    assert.equal(tooltip.title(), "Mouse hover tooltips off. Click to toggle.");
+
+    lumine.config.set("hover.trace", false);
+    lumine.config.set("hover.trace", true);
+    assert.equal(item.classList.contains("active"), true);
+    assert.match(item.getAttribute("aria-label"), /enabled/i);
+  });
+
+  it("toggles without notifications and recreates the icon with the current workspace state", (t) => {
+    t.mock.method(lumine.notifications, "addInfo", () => {});
+    lumine.config.set("hover.statusBar", true);
+    lumine.commands.dispatch(editorView, "hover:toggle-trace");
+    assert.equal(lumine.notifications.addInfo.mock.callCount(), 0);
+    assert.equal(tiles[0].item.classList.contains("active"), false);
+
+    lumine.config.set("hover.statusBar", false);
+    assert.equal(tiles[0].destroy.mock.callCount(), 1);
+    assert.equal(tooltipDisposals[0].mock.callCount(), 1);
+    lumine.commands.dispatch(editorView, "hover:toggle-trace");
+    assert.equal(lumine.notifications.addInfo.mock.callCount(), 0);
+
+    lumine.config.set("hover.statusBar", true);
+    assert.equal(statusBar.addRightTile.mock.callCount(), 2);
+    assert.equal(tiles[1].item.classList.contains("active"), true);
+  });
+
+  it("does not reopen the previous editor hover when enabled from its status icon", async (t) => {
+    timers.enable({ apis: ["setTimeout"] });
+    const pointer = pointerHitTesting();
+    lumine.config.set("hover.statusBar", true);
+    const response = {
+      contents: { kind: "markdown", value: "pointer docs" },
+    };
+    const hover = t.mock.fn(async () => response);
+    addHoverProvider(hover);
+    pointer.moveTo(pixelFor([0, 1]));
+    timers.tick(showDelay);
+    await microtasks();
+    assert.notEqual(overlayItem(editor), null);
+
+    const item = tiles[0].item;
+    lumine.commands.dispatch(lumine.views.getView(lumine.workspace), "hover:toggle-trace");
+    assert.equal(overlayItem(editor), null);
+    hover.mock.resetCalls();
+    pointer.moveToElement(item.querySelector(".icon"));
+    item.click();
+    await microtasks();
+    assert.equal(mainModule.overlayManager.trace, true);
+    assert.equal(hover.mock.callCount(), 0);
+    assert.equal(overlayItem(editor), null);
+  });
+
+  it("destroys its tile and tooltip when the service disconnects and on deactivation", async () => {
+    lumine.config.set("hover.statusBar", true);
+    const disconnectedTile = tiles[0];
+    const disconnectedTooltip = tooltipDisposals[0];
+    statusSubscription.dispose();
+    assert.equal(disconnectedTile.destroy.mock.callCount(), 1);
+    assert.equal(disconnectedTooltip.mock.callCount(), 1);
+
+    disposables.add(mainModule.consumeStatusBar(windowService(statusBar)));
+    const deactivatedTile = tiles[tiles.length - 1];
+    const deactivatedTooltip = tooltipDisposals[tooltipDisposals.length - 1];
+    await lumine.packages.deactivatePackage("hover");
+    assert.equal(deactivatedTile.destroy.mock.callCount(), 1);
+    assert.equal(deactivatedTooltip.mock.callCount(), 1);
+
+    mainModule = (await lumine.packages.activatePackage(packageRoot)).mainModule;
+    disposables.add(mainModule.consumeStatusBar(windowService(statusBar)));
+    const activeTile = tiles[tiles.length - 1];
+    assert.equal(activeTile.item.classList.contains("active"), true);
+    activeTile.item.click();
+    assert.equal(mainModule.overlayManager.trace, false);
+  });
+});
