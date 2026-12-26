@@ -265,7 +265,6 @@ it("does not look through a block decoration for source text", async (t) => {
 });
 
 it("shows pointer hover in an editor that is not active", async (t) => {
-  timers.enable({ apis: ["setTimeout"] });
   const otherEditor = await lumine.workspace.open(undefined, {
     split: "right",
     activatePane: false,
@@ -287,6 +286,7 @@ it("shows pointer hover in an editor that is not active", async (t) => {
   const hover = t.mock.fn(async () => response);
   addHoverProvider(hover);
 
+  timers.enable({ apis: ["setTimeout"] });
   movePointerTo(pixelFor([0, 2], otherEditor), otherEditor);
   timers.tick(showDelay);
   await microtasks();
