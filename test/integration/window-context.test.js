@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const { Disposable } = require("lumine");
 
 describe("shared hover tracing and window-local presentations", () => {
@@ -13,8 +15,7 @@ describe("shared hover tracing and window-local presentations", () => {
     activeParameter: 0,
   };
   beforeEach(async () => {
-    jasmine.useRealClock();
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     await lumine.packages.activatePackage("status-bar");
     main = (await lumine.packages.activatePackage("hover")).mainModule;
     lumine.config.set("hover.statusBar", true);
@@ -35,7 +36,7 @@ describe("shared hover tracing and window-local presentations", () => {
     });
   }
 
-  it("uses the supplied editor's presentation for both service operations", async () => {
+  it("uses the supplied editor's presentation for both service operations", async (t) => {
     consumeHoverService();
     const workspace = lumine.workspace;
     const first = await workspace.open();
@@ -47,45 +48,53 @@ describe("shared hover tracing and window-local presentations", () => {
 
     const local = main.overlayManager;
     const remote = main.getManager(extra);
-    const localHover = spyOn(local, "showHoverOverlay");
-    const remoteHover = spyOn(remote, "showHoverOverlay").and.resolveTo();
+    const localHover = t.mock.method(local, "showHoverOverlay", () => {});
+    const remoteHover = t.mock.method(remote, "showHoverOverlay", async () => {});
     await service.toggle(second);
-    expect(remoteHover).toHaveBeenCalledOnceWith(second, second.getCursorBufferPosition());
-    expect(localHover).not.toHaveBeenCalled();
+    assert.deepEqual(
+      remoteHover.mock.calls.map((call) => call.arguments),
+      [[second, second.getCursorBufferPosition()]],
+    );
+    assert.equal(localHover.mock.callCount(), 0);
 
-    const provider = { getSignature: jasmine.createSpy("signature").and.resolveTo(result) };
+    const provider = {
+      getSignature: t.mock.fn(async () => result),
+    };
     providerLease = main.consumeHoverSignature(provider);
     await service.toggleSignatureHelp(first);
     await service.toggleSignatureHelp(second);
-    expect(provider.getSignature.calls.allArgs().map(([editor]) => editor)).toEqual([
-      first,
-      second,
-    ]);
-    expect(remote.overlayEditor).toBe(second);
-    expect(local.overlayEditor).toBe(first);
+    assert.deepEqual(
+      provider.getSignature.mock.calls.map((call) => call.arguments).map(([editor]) => editor),
+      [first, second],
+    );
+    assert.equal(remote.overlayEditor, second);
+    assert.equal(local.overlayEditor, first);
     await service.toggleSignatureHelp(second);
-    expect(remote.overlayElement).toBeNull();
-    expect(local.overlayEditor).toBe(first);
+    assert.equal(remote.overlayElement, null);
+    assert.equal(local.overlayEditor, first);
   });
 
-  it("retires the service with its activation and publishes a new instance", async () => {
+  it("retires the service with its activation and publishes a new instance", async (t) => {
     consumeHoverService();
     const editor = await lumine.workspace.open();
     const retired = service;
     await lumine.packages.deactivatePackage("hover");
-    expect(service).toBeNull();
-    expect(retired.toggle(editor)).toBeUndefined();
+    assert.equal(service, null);
+    assert.equal(retired.toggle(editor), undefined);
     main = (await lumine.packages.activatePackage("hover")).mainModule;
-    expect(service).not.toBe(retired);
-    const showHover = spyOn(main.overlayManager, "showHoverOverlay").and.resolveTo();
-    expect(retired.toggle(editor)).toBeUndefined();
-    expect(retired.toggleSignatureHelp(editor)).toBeUndefined();
-    expect(showHover).not.toHaveBeenCalled();
+    assert.notEqual(service, retired);
+    const showHover = t.mock.method(main.overlayManager, "showHoverOverlay", async () => {});
+    assert.equal(retired.toggle(editor), undefined);
+    assert.equal(retired.toggleSignatureHelp(editor), undefined);
+    assert.equal(showHover.mock.callCount(), 0);
     await service.toggle(editor);
-    expect(showHover).toHaveBeenCalledOnceWith(editor, editor.getCursorBufferPosition());
+    assert.deepEqual(
+      showHover.mock.calls.map((call) => call.arguments),
+      [[editor, editor.getCursorBufferPosition()]],
+    );
   });
 
-  it("shares trace while keeping signature overlays, selection and dismissal local", async () => {
+  it("shares trace while keeping signature overlays, selection and dismissal local", async (t) => {
     const workspace = lumine.workspace;
     const first = await workspace.open();
     first.setText("call(value)");
@@ -93,37 +102,39 @@ describe("shared hover tracing and window-local presentations", () => {
     const second = workspace.buildTextEditor();
     second.setText("call(value)");
     extra.getEditorContainer().getActivePane().activateItem(second, { activatePane: true });
-    const provider = { getSignature: jasmine.createSpy("signature").and.resolveTo(result) };
+    const provider = {
+      getSignature: t.mock.fn(async () => result),
+    };
     providerLease = main.consumeHoverSignature(provider);
     const local = main.overlayManager,
       remote = main.getManager(extra);
-    expect(local.signatureRegistry).toBe(remote.signatureRegistry);
+    assert.equal(local.signatureRegistry, remote.signatureRegistry);
     await lumine.commands.dispatch(first.getElement(), "hover:toggle-signature-help");
     await lumine.commands.dispatch(second.getElement(), "hover:toggle-signature-help");
-    expect(provider.getSignature.calls.count()).toBe(2);
-    expect(local.overlayEditor).toBe(first);
-    expect(remote.overlayEditor).toBe(second);
-    expect(remote.overlayElement.ownerDocument).toBe(extra.getDocument());
+    assert.equal(provider.getSignature.mock.callCount(), 2);
+    assert.equal(local.overlayEditor, first);
+    assert.equal(remote.overlayEditor, second);
+    assert.equal(remote.overlayElement.ownerDocument, extra.getDocument());
     const range = extra.getDocument().createRange();
     range.selectNodeContents(remote.overlayElement.querySelector("code"));
     const selection = extra.getDocument().defaultView.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
-    expect(remote.overlaySelection()).toBe(selection);
-    expect(remote.overlaySelection().toString()).toBe("call(value)");
-    expect(local.overlaySelection()).toBeNull();
+    assert.equal(remote.overlaySelection(), selection);
+    assert.equal(remote.overlaySelection().toString(), "call(value)");
+    assert.equal(local.overlaySelection(), null);
     await lumine.commands.dispatch(extra.getElement(), "hover:toggle-trace");
-    expect(local.trace).toBe(false);
-    expect(remote.trace).toBe(false);
-    expect(remote.traceStatusElement.ownerDocument).toBe(extra.getDocument());
+    assert.equal(local.trace, false);
+    assert.equal(remote.trace, false);
+    assert.equal(remote.traceStatusElement.ownerDocument, extra.getDocument());
     await lumine.commands.dispatch(second.getElement(), "hover:dismiss");
-    expect(remote.overlayElement).toBeNull();
-    expect(local.overlayElement).not.toBeNull();
+    assert.equal(remote.overlayElement, null);
+    assert.notEqual(local.overlayElement, null);
     await workspace.detachPane(workspace.paneForItem(first), { window: extra });
-    expect(local.overlayElement).toBeNull();
+    assert.equal(local.overlayElement, null);
     await workspace.closeEditorWindow(extra);
-    expect(main.managers.has(extra)).toBe(false);
-    expect(remote.disposed).toBe(true);
+    assert.equal(main.managers.has(extra), false);
+    assert.equal(remote.disposed, true);
   });
   it("synchronizes every icon and gives future windows the current workspace mode", async () => {
     const workspace = lumine.workspace;
@@ -131,31 +142,31 @@ describe("shared hover tracing and window-local presentations", () => {
     const local = main.overlayManager;
     const remote = main.getManager(extra);
     remote.traceStatusElement.click();
-    expect(main.trace).toBeFalse();
-    expect(local.trace).toBeFalse();
-    expect(remote.trace).toBeFalse();
-    expect(local.traceStatusElement.getAttribute("aria-pressed")).toBe("false");
-    expect(remote.traceStatusElement.getAttribute("aria-pressed")).toBe("false");
-    expect(lumine.config.get("hover.trace")).toBeTrue();
+    assert.equal(main.trace, false);
+    assert.equal(local.trace, false);
+    assert.equal(remote.trace, false);
+    assert.equal(local.traceStatusElement.getAttribute("aria-pressed"), "false");
+    assert.equal(remote.traceStatusElement.getAttribute("aria-pressed"), "false");
+    assert.equal(lumine.config.get("hover.trace"), true);
     const future = await workspace.openEditorWindow({ show: false });
     const futureManager = main.getManager(future);
-    expect(futureManager.trace).toBeFalse();
-    expect(futureManager.traceStatusElement.classList.contains("active")).toBeFalse();
+    assert.equal(futureManager.trace, false);
+    assert.equal(futureManager.traceStatusElement.classList.contains("active"), false);
     futureManager.traceStatusElement.dispatchEvent(
       new (future.getDOMWindow().KeyboardEvent)("keydown", { key: " ", bubbles: true }),
     );
     for (const manager of main.managers.values()) {
-      expect(manager.trace).toBeTrue();
-      expect(manager.traceStatusElement.getAttribute("aria-pressed")).toBe("true");
+      assert.equal(manager.trace, true);
+      assert.equal(manager.traceStatusElement.getAttribute("aria-pressed"), "true");
     }
     await workspace.closeEditorWindow(extra);
     local.traceStatusElement.click();
-    expect(local.trace).toBeFalse();
-    expect(futureManager.trace).toBeFalse();
+    assert.equal(local.trace, false);
+    assert.equal(futureManager.trace, false);
     lumine.config.set("hover.trace", false);
     lumine.config.set("hover.trace", true);
-    expect(local.trace).toBeTrue();
-    expect(futureManager.trace).toBeTrue();
+    assert.equal(local.trace, true);
+    assert.equal(futureManager.trace, true);
   });
   it("does not let a retired presentation toggle the replacement workspace mode", async () => {
     const extra = await lumine.workspace.openEditorWindow({ show: false });
@@ -163,87 +174,90 @@ describe("shared hover tracing and window-local presentations", () => {
     const retiredToggle = retired.onToggleTrace;
     await lumine.packages.deactivatePackage("hover");
     main = (await lumine.packages.activatePackage("hover")).mainModule;
-    expect(main.trace).toBeTrue();
+    assert.equal(main.trace, true);
     retiredToggle();
     retired.toggleTrace();
-    expect(main.trace).toBeTrue();
-    expect(main.overlayManager.trace).toBeTrue();
-    expect(main.getManager(extra).trace).toBeTrue();
+    assert.equal(main.trace, true);
+    assert.equal(main.overlayManager.trace, true);
+    assert.equal(main.getManager(extra).trace, true);
   });
 
-  it("coalesces hover measurement and waits for the latest placement before revealing", async () => {
+  it("coalesces hover measurement and waits for the latest placement before revealing", async (t) => {
     const editor = await lumine.workspace.open();
     editor.setText("hover");
     const manager = main.overlayManager;
     const { domWindow } = manager;
     const frames = [];
-    const request = spyOn(domWindow, "requestAnimationFrame").and.callFake((callback) =>
+    const request = t.mock.method(domWindow, "requestAnimationFrame", (callback) =>
       frames.push(callback),
     );
     let align;
-    const observer = { observe: jasmine.createSpy(), disconnect: jasmine.createSpy() };
-    spyOn(domWindow, "ResizeObserver").and.callFake(function (callback) {
+    const observer = { observe: t.mock.fn(), disconnect: t.mock.fn() };
+    t.mock.method(domWindow, "ResizeObserver", function (callback) {
       align = callback;
       return observer;
     });
-    const reflow = spyOn(editor.getElement().getComponent(), "scheduleUpdate");
+    const reflow = t.mock.method(editor.getElement().getComponent(), "scheduleUpdate", () => {});
     const element = manager.document.createElement("div");
     let width = 80;
     Object.defineProperty(element, "offsetWidth", { get: () => width });
     manager.mountOverlay(editor, null, [0, 0], element, { type: "hover", highlight: false });
 
     try {
-      expect(observer.observe).toHaveBeenCalledOnceWith(element);
+      assert.deepEqual(
+        observer.observe.mock.calls.map((call) => call.arguments),
+        [[element]],
+      );
       align();
       width = 120;
       align();
-      expect(request).toHaveBeenCalledTimes(1);
+      assert.equal(request.mock.callCount(), 1);
       frames[0](1);
 
       width = 160;
       align();
-      expect(request).toHaveBeenCalledTimes(2);
+      assert.equal(request.mock.callCount(), 2);
       frames[1](2);
-      expect(element.style.visibility).toBe("hidden");
+      assert.equal(element.style.visibility, "hidden");
       // Animated provider content can keep changing width every frame.
       // Repositioning it must not keep the controls hidden indefinitely.
       width = 180;
       align();
-      expect(request).toHaveBeenCalledTimes(3);
+      assert.equal(request.mock.callCount(), 3);
       frames[2](3);
-      expect(element.style.visibility).toBe("");
+      assert.equal(element.style.visibility, "");
 
-      reflow.calls.reset();
+      reflow.mock.resetCalls();
       width = 200;
       align();
-      expect(reflow).toHaveBeenCalledTimes(1);
-      expect(request).toHaveBeenCalledTimes(3);
+      assert.equal(reflow.mock.callCount(), 1);
+      assert.equal(request.mock.callCount(), 3);
     } finally {
       manager.unmountOverlay();
     }
-    expect(observer.disconnect).toHaveBeenCalledTimes(1);
+    assert.equal(observer.disconnect.mock.callCount(), 1);
   });
 
-  it("cancels unrevealed hover frames before its source pane is attached", async () => {
+  it("cancels unrevealed hover frames before its source pane is attached", async (t) => {
     const editor = await lumine.workspace.open();
     editor.setText("hover");
     const extra = await lumine.workspace.detachItem(editor);
     const manager = main.getManager(extra);
     const frames = [];
-    spyOn(extra.getDOMWindow(), "requestAnimationFrame").and.callFake((callback) =>
+    t.mock.method(extra.getDOMWindow(), "requestAnimationFrame", (callback) =>
       frames.push(callback),
     );
-    const cancel = spyOn(extra.getDOMWindow(), "cancelAnimationFrame");
+    const cancel = t.mock.method(extra.getDOMWindow(), "cancelAnimationFrame", () => {});
     const element = extra.getDocument().createElement("div");
     element.textContent = "Pending hover";
     manager.mountOverlay(editor, null, [0, 0], element, { type: "hover", highlight: false });
-    expect(frames.length).toBeGreaterThan(0);
+    assert.ok(frames.length > 0);
     await lumine.workspace.attachWindow(extra);
-    expect(cancel).toHaveBeenCalled();
-    expect(manager.overlayElement).toBeNull();
+    assert.ok(cancel.mock.callCount() > 0);
+    assert.equal(manager.overlayElement, null);
     const count = frames.length;
     for (const callback of frames.slice()) callback();
-    expect(frames.length).toBe(count);
-    expect(element.style.visibility).toBe("hidden");
+    assert.equal(frames.length, count);
+    assert.equal(element.style.visibility, "hidden");
   });
 });

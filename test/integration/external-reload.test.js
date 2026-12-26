@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, mock, it } = require("node:test");
+const assert = require("node:assert/strict");
 const { Readable } = require("stream");
 const { TextBuffer } = require("lumine");
 
@@ -20,7 +22,7 @@ describe("Signature help across external reloads", () => {
   let main, editor, source, lease;
 
   beforeEach(async () => {
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     await lumine.packages.activatePackage("documentation-view");
     main = (await lumine.packages.activatePackage("hover")).mainModule;
     source = {
@@ -56,8 +58,7 @@ describe("Signature help across external reloads", () => {
       grammarScopes: [editor.getGrammar().scopeName],
       triggerCharacters: new Set(["("]),
       retriggerCharacters: new Set([","]),
-      getSignature:
-        getSignature ?? jasmine.createSpy("getSignature").and.callFake(async () => SIGNATURE_HELP),
+      getSignature: getSignature ?? mock.fn(async () => SIGNATURE_HELP),
     };
     lease = main.consumeHoverSignature(provider);
     return provider;
@@ -75,24 +76,24 @@ describe("Signature help across external reloads", () => {
     await editor.getBuffer().load({ internal: true });
     await microtasks();
 
-    expect(provider.getSignature).not.toHaveBeenCalled();
-    expect(overlays().length).toBe(0);
-    expect(editor.getFileState()).toBe("unmodified");
+    assert.equal(provider.getSignature.mock.callCount(), 0);
+    assert.equal(overlays().length, 0);
+    assert.equal(editor.getFileState(), "unmodified");
 
     editor.insertText("(");
     await microtasks();
-    expect(provider.getSignature.calls.count()).toBe(1);
-    expect(provider.getSignature.calls.mostRecent().args[2]).toEqual({
+    assert.equal(provider.getSignature.mock.callCount(), 1);
+    assert.deepEqual(provider.getSignature.mock.calls.at(-1).arguments[2], {
       triggerKind: 2,
       triggerCharacter: "(",
       isRetrigger: false,
     });
-    expect(overlays().length).toBe(1);
+    assert.equal(overlays().length, 1);
   });
 
-  it("retires a pending signature request when the source reloads", async () => {
+  it("retires a pending signature request when the source reloads", async (t) => {
     let finish;
-    const getSignature = jasmine.createSpy("getSignature").and.callFake(
+    const getSignature = t.mock.fn(
       () =>
         new Promise((resolve) => {
           finish = resolve;
@@ -101,35 +102,35 @@ describe("Signature help across external reloads", () => {
     provideSignature(getSignature);
     lumine.commands.dispatch(lumine.views.getView(editor), "hover:toggle-signature-help");
     await microtasks();
-    expect(getSignature.calls.count()).toBe(1);
+    assert.equal(getSignature.mock.callCount(), 1);
 
     source.text = "add(";
     await editor.getBuffer().load({ internal: true });
     finish(SIGNATURE_HELP);
     await microtasks();
 
-    expect(getSignature.calls.count()).toBe(1);
-    expect(overlays().length).toBe(0);
-    expect(main.overlayManager.requestController).toBeNull();
+    assert.equal(getSignature.mock.callCount(), 1);
+    assert.equal(overlays().length, 0);
+    assert.equal(main.overlayManager.requestController, null);
   });
 
   it("dismisses visible signature help when the source reloads", async () => {
     const provider = provideSignature();
     lumine.commands.dispatch(lumine.views.getView(editor), "hover:toggle-signature-help");
     await microtasks();
-    expect(overlays().length).toBe(1);
+    assert.equal(overlays().length, 1);
 
     source.text = "add(";
     await editor.getBuffer().load({ internal: true });
     await microtasks();
 
-    expect(provider.getSignature.calls.count()).toBe(1);
-    expect(overlays().length).toBe(0);
+    assert.equal(provider.getSignature.mock.callCount(), 1);
+    assert.equal(overlays().length, 0);
   });
 
-  it("retires a pending signature when a forced reload has no text difference", async () => {
+  it("retires a pending signature when a forced reload has no text difference", async (t) => {
     let finish;
-    const getSignature = jasmine.createSpy("getSignature").and.callFake(
+    const getSignature = t.mock.fn(
       () =>
         new Promise((resolve) => {
           finish = resolve;
@@ -138,27 +139,27 @@ describe("Signature help across external reloads", () => {
     provideSignature(getSignature);
     lumine.commands.dispatch(lumine.views.getView(editor), "hover:toggle-signature-help");
     await microtasks();
-    expect(getSignature.calls.count()).toBe(1);
+    assert.equal(getSignature.mock.callCount(), 1);
 
     await editor.getBuffer().load({ internal: true, discardChanges: true });
     finish(SIGNATURE_HELP);
     await microtasks();
 
-    expect(getSignature.calls.count()).toBe(1);
-    expect(overlays().length).toBe(0);
-    expect(main.overlayManager.requestController).toBeNull();
+    assert.equal(getSignature.mock.callCount(), 1);
+    assert.equal(overlays().length, 0);
+    assert.equal(main.overlayManager.requestController, null);
   });
 
   it("dismisses visible signature help on a forced reload without text changes", async () => {
     const provider = provideSignature();
     lumine.commands.dispatch(lumine.views.getView(editor), "hover:toggle-signature-help");
     await microtasks();
-    expect(overlays().length).toBe(1);
+    assert.equal(overlays().length, 1);
 
     await editor.getBuffer().load({ internal: true, discardChanges: true });
     await microtasks();
 
-    expect(provider.getSignature.calls.count()).toBe(1);
-    expect(overlays().length).toBe(0);
+    assert.equal(provider.getSignature.mock.callCount(), 1);
+    assert.equal(overlays().length, 0);
   });
 });

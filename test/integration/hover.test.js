@@ -1,8 +1,18 @@
-const windowService = require("./helpers/window-service");
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
+const { isDeepStrictEqual } = require("node:util");
+
+function isCloseTo(actual, expected, precision = 2) {
+  if (actual === null || expected === null) throw new TypeError("Expected numbers");
+  if (Math.abs(expected) === Infinity) return actual === expected;
+  const scale = 10 ** (precision + 1);
+  return Math.round(Math.abs(expected - actual) * scale) <= (10 ** -precision / 2) * scale;
+}
+const windowService = require("../../spec/helpers/window-service");
 const path = require("path");
 const { CompositeDisposable, Disposable, Point, Range } = require("lumine");
 
-const packageRoot = path.join(__dirname, "..");
+const packageRoot = path.join(__dirname, "../..");
 
 // Flushes pending microtasks so async provider/render chains settle without
 // advancing the fake clock.
@@ -41,6 +51,12 @@ const SIGNATURE_HELP = {
 };
 
 describe("hover", () => {
+  let testMocks, timers;
+  beforeEach((t) => {
+    testMocks = t.mock;
+    timers = t.mock.timers;
+  });
+
   // Analysis fixtures use a real grammar; None deliberately disables this package.
   beforeEach(async () => {
     await lumine.packages.activatePackage("language-text");
@@ -55,7 +71,7 @@ describe("hover", () => {
   let hideDelay;
 
   beforeEach(async () => {
-    jasmine.attachToDOM(lumine.views.getView(lumine.workspace));
+    globalThis.attachToDOM(lumine.views.getView(lumine.workspace));
     disposables = new CompositeDisposable();
 
     const helpPack = await lumine.packages.activatePackage("documentation-view");
@@ -74,6 +90,7 @@ describe("hover", () => {
   });
 
   afterEach(async () => {
+    timers.reset();
     disposables.dispose();
     await lumine.packages.deactivatePackage("hover");
     await lumine.packages.deactivatePackage("documentation-view");
@@ -95,9 +112,7 @@ describe("hover", () => {
   }
 
   function addSignatureProvider({
-    getSignature = jasmine
-      .createSpy("getSignature")
-      .and.callFake(async () => structuredClone(SIGNATURE_HELP)),
+    getSignature = testMocks.fn(async () => structuredClone(SIGNATURE_HELP)),
     triggerCharacters = () => new Set(["("]),
     retriggerCharacters = () => new Set([","]),
     targetEditor = editor,
@@ -121,28 +136,28 @@ describe("hover", () => {
     return provider;
   }
 
-  it("clears signatures for None and stops both signature and hover provider requests", async () => {
+  it("clears signatures for None and stops both signature and hover provider requests", async (t) => {
     const signature = addSignatureProvider();
-    const help = jasmine.createSpy("hover").and.returnValue(null);
+    const help = t.mock.fn(() => null);
     addHoverProvider(help);
     const manager = mainModule.overlayManager;
     await manager.showSignatureHelp(signature, editor, [0, 0], {});
-    expect(overlayDecorations(editor).length).toBe(1);
+    assert.equal(overlayDecorations(editor).length, 1);
     editor.setGrammar(lumine.grammars.nullGrammar);
-    expect(overlayDecorations(editor).length).toBe(0);
-    signature.getSignature.calls.reset();
+    assert.equal(overlayDecorations(editor).length, 0);
+    signature.getSignature.mock.resetCalls();
     await manager.showSignatureHelp(signature, editor, [0, 0], {});
     await manager.showHoverOverlay(editor, [0, 0]);
-    expect(signature.getSignature).not.toHaveBeenCalled();
-    expect(help).not.toHaveBeenCalled();
+    assert.equal(signature.getSignature.mock.callCount(), 0);
+    assert.equal(help.mock.callCount(), 0);
   });
 
-  it("reads only the signature trigger character from a source-backed bulk change", async () => {
+  it("reads only the signature trigger character from a source-backed bulk change", async (t) => {
     const provider = addSignatureProvider();
     const manager = mainModule.overlayManager;
-    const show = spyOn(manager, "showSignatureHelp").and.resolveTo();
+    const show = t.mock.method(manager, "showSignatureHelp", async () => {});
     editor.setCursorBufferPosition([0, 1]);
-    const read = jasmine.createSpy("source slice").and.returnValue("(");
+    const read = t.mock.fn(() => "(");
     await manager.checkSignatureTrigger(
       {
         changes: [
@@ -162,12 +177,25 @@ describe("hover", () => {
       },
       editor,
     );
-    expect(read).toHaveBeenCalledOnceWith(0, 1);
-    expect(show).toHaveBeenCalledWith(provider, editor, new Point(0, 1), {
-      triggerKind: 2,
-      triggerCharacter: "(",
-      isRetrigger: false,
-    });
+    assert.deepEqual(
+      read.mock.calls.map((call) => call.arguments),
+      [[0, 1]],
+    );
+    assert.ok(
+      ((calls, expected) => calls.some((call) => isDeepStrictEqual(call.arguments, expected)))(
+        show.mock.calls,
+        [
+          provider,
+          editor,
+          new Point(0, 1),
+          {
+            triggerKind: 2,
+            triggerCharacter: "(",
+            isRetrigger: false,
+          },
+        ],
+      ),
+    );
   });
 
   function addRegisteredEditor(role = "fragment", text = "add\n") {
@@ -176,7 +204,7 @@ describe("hover", () => {
     targetEditor.setText(text);
     const targetView = lumine.views.getView(targetEditor);
     targetView.style.height = "100px";
-    jasmine.attachToDOM(targetView);
+    globalThis.attachToDOM(targetView);
     const registration = lumine.textEditors.add(targetEditor, { role });
     disposables.add(
       new Disposable(() => {
@@ -236,7 +264,7 @@ describe("hover", () => {
   // and all mouse/command dispatch on their normal paths.
   function pointerHitTesting() {
     let pointer;
-    spyOn(document, "elementFromPoint").and.callFake((clientX, clientY) => {
+    testMocks.method(document, "elementFromPoint", (clientX, clientY) => {
       if (clientX !== pointer?.clientX || clientY !== pointer?.clientY) return null;
       return pointer.target;
     });
@@ -261,62 +289,65 @@ describe("hover", () => {
       lumine.config.set("hover.trace", false);
       await lumine.packages.deactivatePackage("hover");
       mainModule = (await lumine.packages.activatePackage(packageRoot)).mainModule;
-      expect(mainModule.overlayManager.trace).toBe(false);
+      assert.equal(mainModule.overlayManager.trace, false);
 
       mainModule.overlayManager.toggleTrace();
-      expect(mainModule.overlayManager.trace).toBe(true);
-      expect(lumine.config.get("hover.trace")).toBe(false);
+      assert.equal(mainModule.overlayManager.trace, true);
+      assert.equal(lumine.config.get("hover.trace"), false);
 
       await lumine.packages.deactivatePackage("hover");
       mainModule = (await lumine.packages.activatePackage(packageRoot)).mainModule;
-      expect(mainModule.overlayManager.trace).toBe(false);
+      assert.equal(mainModule.overlayManager.trace, false);
     });
 
     it("uses config changes to replace the local override", () => {
-      expect(mainModule.overlayManager.trace).toBe(true);
+      assert.equal(mainModule.overlayManager.trace, true);
       mainModule.overlayManager.toggleTrace();
-      expect(mainModule.overlayManager.trace).toBe(false);
-      expect(lumine.config.get("hover.trace")).toBe(true);
+      assert.equal(mainModule.overlayManager.trace, false);
+      assert.equal(lumine.config.get("hover.trace"), true);
 
       lumine.config.set("hover.trace", false);
       mainModule.overlayManager.toggleTrace();
-      expect(mainModule.overlayManager.trace).toBe(true);
-      expect(lumine.config.get("hover.trace")).toBe(false);
+      assert.equal(mainModule.overlayManager.trace, true);
+      assert.equal(lumine.config.get("hover.trace"), false);
 
       lumine.config.set("hover.trace", true);
-      expect(mainModule.overlayManager.trace).toBe(true);
+      assert.equal(mainModule.overlayManager.trace, true);
       lumine.config.set("hover.trace", false);
-      expect(mainModule.overlayManager.trace).toBe(false);
+      assert.equal(mainModule.overlayManager.trace, false);
     });
 
-    it("cancels pointer rest when disabled and resumes tracking when enabled", async () => {
+    it("cancels pointer rest when disabled and resumes tracking when enabled", async (t) => {
+      timers.enable({ apis: ["setTimeout"] });
       const pointer = pointerHitTesting();
-      const hover = jasmine.createSpy("hover").and.resolveTo({
+      const response = {
         contents: { kind: "markdown", value: "pointer docs" },
-      });
+      };
+      const hover = t.mock.fn(async () => response);
       addHoverProvider(hover);
       const point = pixelFor([0, 1]);
       pointer.moveTo(point);
       mainModule.overlayManager.toggleTrace();
-      advanceClock(showDelay);
+      timers.tick(showDelay);
       await microtasks();
-      expect(hover).not.toHaveBeenCalled();
+      assert.equal(hover.mock.callCount(), 0);
 
       pointer.moveTo(point);
-      advanceClock(showDelay);
+      timers.tick(showDelay);
       await microtasks();
-      expect(hover).not.toHaveBeenCalled();
+      assert.equal(hover.mock.callCount(), 0);
 
       mainModule.overlayManager.toggleTrace();
       await microtasks();
-      expect(hover).toHaveBeenCalledTimes(1);
-      expect(overlayItem(editor).textContent).toContain("pointer docs");
-      advanceClock(showDelay);
+      assert.equal(hover.mock.callCount(), 1);
+      assert.ok(overlayItem(editor).textContent.includes("pointer docs"));
+      timers.tick(showDelay);
       await microtasks();
-      expect(hover).toHaveBeenCalledTimes(1);
+      assert.equal(hover.mock.callCount(), 1);
     });
 
     it("rejects a pointer answer even after tracking is enabled again", async () => {
+      timers.enable({ apis: ["setTimeout"] });
       const pointer = pointerHitTesting();
       const requests = [];
       addHoverProvider(
@@ -326,77 +357,80 @@ describe("hover", () => {
           }),
       );
       pointer.moveTo(pixelFor([0, 1]));
-      advanceClock(showDelay);
+      timers.tick(showDelay);
       await microtasks();
-      expect(requests.length).toBe(1);
+      assert.equal(requests.length, 1);
 
       mainModule.overlayManager.toggleTrace();
-      expect(requests[0].signal.aborted).toBe(true);
+      assert.equal(requests[0].signal.aborted, true);
       mainModule.overlayManager.toggleTrace();
       await microtasks();
-      expect(requests.length).toBe(2);
+      assert.equal(requests.length, 2);
       requests[0].resolve({ contents: { kind: "markdown", value: "stale pointer docs" } });
       await microtasks();
-      expect(overlayItem(editor)).toBeNull();
+      assert.equal(overlayItem(editor), null);
       requests[1].resolve({ contents: { kind: "markdown", value: "current pointer docs" } });
       await microtasks();
-      expect(overlayItem(editor).textContent).toContain("current pointer docs");
-      expect(overlayItem(editor).textContent).not.toContain("stale pointer docs");
+      assert.ok(overlayItem(editor).textContent.includes("current pointer docs"));
+      assert.ok(!overlayItem(editor).textContent.includes("stale pointer docs"));
     });
 
-    it("immediately requests help at the latest pointer position when enabled", async () => {
+    it("immediately requests help at the latest pointer position when enabled", async (t) => {
       const pointer = pointerHitTesting();
       lumine.config.set("hover.trace", false);
-      const hover = jasmine.createSpy("hover").and.resolveTo({
+      const response = {
         contents: { kind: "markdown", value: "latest symbol docs" },
-      });
+      };
+      const hover = t.mock.fn(async () => response);
       addHoverProvider(hover);
       pointer.moveTo(pixelFor([0, 0]));
       pointer.moveTo(pixelFor([0, 2]));
-      expect(hover).not.toHaveBeenCalled();
+      assert.equal(hover.mock.callCount(), 0);
 
       lumine.commands.dispatch(lumine.views.getView(lumine.workspace), "hover:toggle-trace");
       await microtasks();
-      expect(hover).toHaveBeenCalledTimes(1);
-      const [hoveredEditor, position] = hover.calls.mostRecent().args;
-      expect(hoveredEditor).toBe(editor);
-      expect(position.isEqual([0, 2])).toBe(true);
-      expect(overlayItem(editor).textContent).toContain("latest symbol docs");
-      expect(lumine.config.get("hover.trace")).toBe(false);
+      assert.equal(hover.mock.callCount(), 1);
+      const [hoveredEditor, position] = hover.mock.calls.at(-1).arguments;
+      assert.equal(hoveredEditor, editor);
+      assert.equal(position.isEqual([0, 2]), true);
+      assert.ok(overlayItem(editor).textContent.includes("latest symbol docs"));
+      assert.equal(lumine.config.get("hover.trace"), false);
     });
 
-    it("uses the editor reached while tracking was disabled instead of the previous one", async () => {
+    it("uses the editor reached while tracking was disabled instead of the previous one", async (t) => {
       const pointer = pointerHitTesting();
       const fragment = addRegisteredEditor();
       lumine.config.set("hover.trace", false);
-      const hover = jasmine.createSpy("hover").and.resolveTo({
+      const response = {
         contents: { kind: "markdown", value: "fragment docs" },
-      });
+      };
+      const hover = t.mock.fn(async () => response);
       addHoverProvider(hover);
       pointer.moveTo(pixelFor([0, 1]));
       pointer.moveTo(pixelFor([0, 2], fragment.editor), fragment.editor);
 
       lumine.commands.dispatch(lumine.views.getView(lumine.workspace), "hover:toggle-trace");
       await microtasks();
-      expect(hover).toHaveBeenCalledTimes(1);
-      const [hoveredEditor, position] = hover.calls.mostRecent().args;
-      expect(hoveredEditor).toBe(fragment.editor);
-      expect(position.isEqual([0, 2])).toBe(true);
-      expect(overlayItem(fragment.editor).textContent).toContain("fragment docs");
-      expect(overlayItem(editor)).toBeNull();
+      assert.equal(hover.mock.callCount(), 1);
+      const [hoveredEditor, position] = hover.mock.calls.at(-1).arguments;
+      assert.equal(hoveredEditor, fragment.editor);
+      assert.equal(position.isEqual([0, 2]), true);
+      assert.ok(overlayItem(fragment.editor).textContent.includes("fragment docs"));
+      assert.equal(overlayItem(editor), null);
     });
 
     it("immediately closes a visible hover when tracking is disabled", async () => {
+      timers.enable({ apis: ["setTimeout"] });
       const pointer = pointerHitTesting();
       addHoverProvider(async () => ({ contents: { kind: "markdown", value: "pointer docs" } }));
       pointer.moveTo(pixelFor([0, 1]));
-      advanceClock(showDelay);
+      timers.tick(showDelay);
       await microtasks();
-      expect(overlayItem(editor)).not.toBeNull();
+      assert.notEqual(overlayItem(editor), null);
 
       lumine.commands.dispatch(lumine.views.getView(lumine.workspace), "hover:toggle-trace");
-      expect(overlayItem(editor)).toBeNull();
-      expect(editorView.classList.contains("hover-active")).toBe(false);
+      assert.equal(overlayItem(editor), null);
+      assert.equal(editorView.classList.contains("hover-active"), false);
     });
 
     it("cancels pending hover without closing visible signature help", async () => {
@@ -404,7 +438,7 @@ describe("hover", () => {
       lumine.commands.dispatch(editorView, "hover:toggle-signature-help");
       await microtasks();
       const signature = overlayItem(editor);
-      expect(signature.querySelector(".hover-signature")).not.toBeNull();
+      assert.notEqual(signature.querySelector(".hover-signature"), null);
       let resolveHelp;
       let signal;
       addHoverProvider(
@@ -416,53 +450,55 @@ describe("hover", () => {
       );
       editor.setCursorBufferPosition([0, 1]);
       await microtasks();
-      expect(overlayItem(editor)).toBe(signature);
+      assert.equal(overlayItem(editor), signature);
       lumine.commands.dispatch(editorView, "hover:toggle");
       await microtasks();
-      expect(resolveHelp).toBeDefined();
-      expect(signal).toBeDefined();
+      assert.notEqual(resolveHelp, undefined);
+      assert.notEqual(signal, undefined);
 
       lumine.commands.dispatch(lumine.views.getView(lumine.workspace), "hover:toggle-trace");
-      expect(signal.aborted).toBe(true);
-      expect(overlayItem(editor)).toBe(signature);
+      assert.equal(signal.aborted, true);
+      assert.equal(overlayItem(editor), signature);
       resolveHelp({ contents: { kind: "markdown", value: "late hover docs" } });
       await microtasks();
-      expect(overlayItem(editor)).toBe(signature);
-      expect(signature.textContent).not.toContain("late hover docs");
+      assert.equal(overlayItem(editor), signature);
+      assert.ok(!signature.textContent.includes("late hover docs"));
     });
 
-    it("keeps command and cursor hover available when tracking is disabled", async () => {
+    it("keeps command and cursor hover available when tracking is disabled", async (t) => {
+      timers.enable({ apis: ["setTimeout"] });
       lumine.config.set("hover.trace", false);
       lumine.config.set("hover.showOnCursorMove", true);
-      const hover = jasmine.createSpy("hover").and.resolveTo({
+      const response = {
         contents: { kind: "markdown", value: "cursor docs" },
-      });
+      };
+      const hover = t.mock.fn(async () => response);
       addHoverProvider(hover);
 
       lumine.commands.dispatch(editorView, "hover:toggle");
       await microtasks();
-      expect(overlayItem(editor).textContent).toContain("cursor docs");
+      assert.ok(overlayItem(editor).textContent.includes("cursor docs"));
       lumine.commands.dispatch(editorView, "hover:dismiss");
-      hover.calls.reset();
+      hover.mock.resetCalls();
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(showDelay);
+      timers.tick(showDelay);
       await microtasks();
-      expect(hover).toHaveBeenCalledTimes(1);
-      expect(overlayItem(editor).textContent).toContain("cursor docs");
-      expect(mainModule.overlayManager.trace).toBe(false);
+      assert.equal(hover.mock.callCount(), 1);
+      assert.ok(overlayItem(editor).textContent.includes("cursor docs"));
+      assert.equal(mainModule.overlayManager.trace, false);
     });
 
-    it("toggles once from workspace descendants without notifications when the icon is hidden", () => {
-      spyOn(lumine.notifications, "addInfo");
+    it("toggles once from workspace descendants without notifications when the icon is hidden", (t) => {
+      t.mock.method(lumine.notifications, "addInfo", () => {});
       lumine.commands.dispatch(editorView, "hover:toggle-trace");
-      expect(mainModule.overlayManager.trace).toBe(false);
-      expect(lumine.notifications.addInfo).not.toHaveBeenCalled();
-      expect(lumine.config.get("hover.trace")).toBe(true);
+      assert.equal(mainModule.overlayManager.trace, false);
+      assert.equal(lumine.notifications.addInfo.mock.callCount(), 0);
+      assert.equal(lumine.config.get("hover.trace"), true);
 
       lumine.commands.dispatch(lumine.views.getView(lumine.workspace), "hover:toggle-trace");
-      expect(mainModule.overlayManager.trace).toBe(true);
-      expect(lumine.notifications.addInfo).not.toHaveBeenCalled();
+      assert.equal(mainModule.overlayManager.trace, true);
+      assert.equal(lumine.notifications.addInfo.mock.callCount(), 0);
     });
 
     it("dispatches the trace chord from an editor and a panel through the workspace keymap", () => {
@@ -481,12 +517,13 @@ describe("hover", () => {
           keystrokes: `${primary}-k shift-h`,
           target,
         });
-        expect(
+        assert.equal(
           bindings.some(
             ({ command, selector }) =>
               command === "hover:toggle-trace" && selector === "lumine-workspace",
           ),
-        ).toBe(true);
+          true,
+        );
         for (const [key, modifiers] of [
           ["k", { [primary]: true }],
           ["h", { shift: true }],
@@ -494,8 +531,8 @@ describe("hover", () => {
           lumine.keymaps.handleKeyboardEvent(
             lumine.keymaps.constructor.buildKeydownEvent(key, { ...modifiers, target }),
           );
-        expect(mainModule.overlayManager.trace).toBe(trace);
-        expect(lumine.config.get("hover.trace")).toBe(true);
+        assert.equal(mainModule.overlayManager.trace, trace);
+        assert.equal(lumine.config.get("hover.trace"), true);
       }
     });
   });
@@ -506,22 +543,22 @@ describe("hover", () => {
     let tiles;
     let tooltipDisposals;
 
-    beforeEach(() => {
+    beforeEach((t) => {
       tiles = [];
       tooltipDisposals = [];
       statusBar = {
-        addRightTile: jasmine.createSpy("addRightTile").and.callFake(({ item }) => {
-          jasmine.attachToDOM(item);
+        addRightTile: t.mock.fn(({ item }) => {
+          globalThis.attachToDOM(item);
           const tile = {
             item,
-            destroy: jasmine.createSpy("destroy tile").and.callFake(() => item.remove()),
+            destroy: t.mock.fn(() => item.remove()),
           };
           tiles.push(tile);
           return tile;
         }),
       };
-      spyOn(lumine.tooltips, "add").and.callFake(() => {
-        const dispose = jasmine.createSpy("dispose tooltip");
+      t.mock.method(lumine.tooltips, "add", () => {
+        const dispose = t.mock.fn();
         tooltipDisposals.push(dispose);
         return new Disposable(dispose);
       });
@@ -530,75 +567,77 @@ describe("hover", () => {
     });
 
     it("shows an optional right-side icon whose state follows local and config changes", () => {
-      expect(lumine.config.get("hover.statusBar")).toBe(false);
-      expect(statusBar.addRightTile).not.toHaveBeenCalled();
+      assert.equal(lumine.config.get("hover.statusBar"), false);
+      assert.equal(statusBar.addRightTile.mock.callCount(), 0);
       lumine.config.set("hover.statusBar", true);
-      expect(statusBar.addRightTile).toHaveBeenCalledTimes(1);
+      assert.equal(statusBar.addRightTile.mock.callCount(), 1);
       const item = tiles[0].item;
-      expect(statusBar.addRightTile.calls.mostRecent().args[0].priority).toBe(245);
-      expect(item.matches("status-bar-tile.hover-trace-status.active")).toBe(true);
-      expect(item.querySelector(".icon.is-icon-only.icon-light-bulb")).not.toBeNull();
-      expect(item.textContent).toBe("");
-      expect(item.getAttribute("aria-label")).toMatch(/enabled/i);
-      expect(lumine.tooltips.add.calls.mostRecent().args[0]).toBe(item);
-      const tooltip = lumine.tooltips.add.calls.mostRecent().args[1];
-      expect(tooltip.title()).toBe("Mouse hover tooltips on. Click to toggle.");
-      expect(tooltip.keyBindingCommand).toBe("hover:toggle-trace");
-      expect(tooltip.keyBindingExtra).toBeUndefined();
+      assert.equal(statusBar.addRightTile.mock.calls.at(-1).arguments[0].priority, 245);
+      assert.equal(item.matches("status-bar-tile.hover-trace-status.active"), true);
+      assert.notEqual(item.querySelector(".icon.is-icon-only.icon-light-bulb"), null);
+      assert.equal(item.textContent, "");
+      assert.match(item.getAttribute("aria-label"), /enabled/i);
+      assert.equal(lumine.tooltips.add.mock.calls.at(-1).arguments[0], item);
+      const tooltip = lumine.tooltips.add.mock.calls.at(-1).arguments[1];
+      assert.equal(tooltip.title(), "Mouse hover tooltips on. Click to toggle.");
+      assert.equal(tooltip.keyBindingCommand, "hover:toggle-trace");
+      assert.equal(tooltip.keyBindingExtra, undefined);
 
       item.click();
-      expect(mainModule.overlayManager.trace).toBe(false);
-      expect(lumine.config.get("hover.trace")).toBe(true);
-      expect(item.classList.contains("active")).toBe(false);
-      expect(item.getAttribute("aria-label")).toMatch(/disabled/i);
-      expect(tooltip.title()).toBe("Mouse hover tooltips off. Click to toggle.");
+      assert.equal(mainModule.overlayManager.trace, false);
+      assert.equal(lumine.config.get("hover.trace"), true);
+      assert.equal(item.classList.contains("active"), false);
+      assert.match(item.getAttribute("aria-label"), /disabled/i);
+      assert.equal(tooltip.title(), "Mouse hover tooltips off. Click to toggle.");
 
       lumine.config.set("hover.trace", false);
       lumine.config.set("hover.trace", true);
-      expect(item.classList.contains("active")).toBe(true);
-      expect(item.getAttribute("aria-label")).toMatch(/enabled/i);
+      assert.equal(item.classList.contains("active"), true);
+      assert.match(item.getAttribute("aria-label"), /enabled/i);
     });
 
-    it("toggles without notifications and recreates the icon with the current workspace state", () => {
-      spyOn(lumine.notifications, "addInfo");
+    it("toggles without notifications and recreates the icon with the current workspace state", (t) => {
+      t.mock.method(lumine.notifications, "addInfo", () => {});
       lumine.config.set("hover.statusBar", true);
       lumine.commands.dispatch(editorView, "hover:toggle-trace");
-      expect(lumine.notifications.addInfo).not.toHaveBeenCalled();
-      expect(tiles[0].item.classList.contains("active")).toBe(false);
+      assert.equal(lumine.notifications.addInfo.mock.callCount(), 0);
+      assert.equal(tiles[0].item.classList.contains("active"), false);
 
       lumine.config.set("hover.statusBar", false);
-      expect(tiles[0].destroy).toHaveBeenCalledTimes(1);
-      expect(tooltipDisposals[0]).toHaveBeenCalledTimes(1);
+      assert.equal(tiles[0].destroy.mock.callCount(), 1);
+      assert.equal(tooltipDisposals[0].mock.callCount(), 1);
       lumine.commands.dispatch(editorView, "hover:toggle-trace");
-      expect(lumine.notifications.addInfo).not.toHaveBeenCalled();
+      assert.equal(lumine.notifications.addInfo.mock.callCount(), 0);
 
       lumine.config.set("hover.statusBar", true);
-      expect(statusBar.addRightTile).toHaveBeenCalledTimes(2);
-      expect(tiles[1].item.classList.contains("active")).toBe(true);
+      assert.equal(statusBar.addRightTile.mock.callCount(), 2);
+      assert.equal(tiles[1].item.classList.contains("active"), true);
     });
 
-    it("does not reopen the previous editor hover when enabled from its status icon", async () => {
+    it("does not reopen the previous editor hover when enabled from its status icon", async (t) => {
+      timers.enable({ apis: ["setTimeout"] });
       const pointer = pointerHitTesting();
       lumine.config.set("hover.statusBar", true);
-      const hover = jasmine.createSpy("hover").and.resolveTo({
+      const response = {
         contents: { kind: "markdown", value: "pointer docs" },
-      });
+      };
+      const hover = t.mock.fn(async () => response);
       addHoverProvider(hover);
       pointer.moveTo(pixelFor([0, 1]));
-      advanceClock(showDelay);
+      timers.tick(showDelay);
       await microtasks();
-      expect(overlayItem(editor)).not.toBeNull();
+      assert.notEqual(overlayItem(editor), null);
 
       const item = tiles[0].item;
       lumine.commands.dispatch(lumine.views.getView(lumine.workspace), "hover:toggle-trace");
-      expect(overlayItem(editor)).toBeNull();
-      hover.calls.reset();
+      assert.equal(overlayItem(editor), null);
+      hover.mock.resetCalls();
       pointer.moveToElement(item.querySelector(".icon"));
       item.click();
       await microtasks();
-      expect(mainModule.overlayManager.trace).toBe(true);
-      expect(hover).not.toHaveBeenCalled();
-      expect(overlayItem(editor)).toBeNull();
+      assert.equal(mainModule.overlayManager.trace, true);
+      assert.equal(hover.mock.callCount(), 0);
+      assert.equal(overlayItem(editor), null);
     });
 
     it("destroys its tile and tooltip when the service disconnects and on deactivation", async () => {
@@ -606,22 +645,22 @@ describe("hover", () => {
       const disconnectedTile = tiles[0];
       const disconnectedTooltip = tooltipDisposals[0];
       statusSubscription.dispose();
-      expect(disconnectedTile.destroy).toHaveBeenCalledTimes(1);
-      expect(disconnectedTooltip).toHaveBeenCalledTimes(1);
+      assert.equal(disconnectedTile.destroy.mock.callCount(), 1);
+      assert.equal(disconnectedTooltip.mock.callCount(), 1);
 
       disposables.add(mainModule.consumeStatusBar(windowService(statusBar)));
       const deactivatedTile = tiles[tiles.length - 1];
       const deactivatedTooltip = tooltipDisposals[tooltipDisposals.length - 1];
       await lumine.packages.deactivatePackage("hover");
-      expect(deactivatedTile.destroy).toHaveBeenCalledTimes(1);
-      expect(deactivatedTooltip).toHaveBeenCalledTimes(1);
+      assert.equal(deactivatedTile.destroy.mock.callCount(), 1);
+      assert.equal(deactivatedTooltip.mock.callCount(), 1);
 
       mainModule = (await lumine.packages.activatePackage(packageRoot)).mainModule;
       disposables.add(mainModule.consumeStatusBar(windowService(statusBar)));
       const activeTile = tiles[tiles.length - 1];
-      expect(activeTile.item.classList.contains("active")).toBe(true);
+      assert.equal(activeTile.item.classList.contains("active"), true);
       activeTile.item.click();
-      expect(mainModule.overlayManager.trace).toBe(false);
+      assert.equal(mainModule.overlayManager.trace, false);
     });
   });
 
@@ -640,33 +679,36 @@ describe("hover", () => {
         const newer = hub.provide(serviceName, "1.0.0", second);
         disposables.add(older, newer);
 
-        expect(manager[property]).toBe(second);
+        assert.equal(manager[property], second);
         newer.dispose();
-        expect(manager[property]).toBe(first);
+        assert.equal(manager[property], first);
         older.dispose();
-        expect(manager[property]).toBe(original);
+        assert.equal(manager[property], original);
       });
 
-      it(`keeps ${serviceName} bound until the last registration of a shared value leaves`, () => {
+      it(`keeps ${serviceName} bound until the last registration of a shared value leaves`, (t) => {
         const hub = lumine.packages.serviceHub;
         const manager = mainModule.overlayManager;
         const original = manager[property];
         const shared = {};
         const first = hub.provide(serviceName, "1.0.0", shared);
         disposables.add(first);
-        const update = spyOn(manager, setter).and.callThrough();
+        const update = t.mock.method(manager, setter);
         const second = hub.provide(serviceName, "1.0.0", shared);
         const third = hub.provide(serviceName, "1.0.0", shared);
         disposables.add(second, third);
 
         first.dispose();
         third.dispose();
-        expect(manager[property]).toBe(shared);
-        expect(update).not.toHaveBeenCalled();
+        assert.equal(manager[property], shared);
+        assert.equal(update.mock.callCount(), 0);
 
         second.dispose();
-        expect(manager[property]).toBe(original);
-        expect(update).toHaveBeenCalledOnceWith(original);
+        assert.equal(manager[property], original);
+        assert.deepEqual(
+          update.mock.calls.map((call) => call.arguments),
+          [[original]],
+        );
       });
     }
 
@@ -693,7 +735,7 @@ describe("hover", () => {
 
       disposables.add(hub.provide("context-help.registry", "1.0.0", replacement));
       await hover;
-      expect(manager.contextHelp).toBe(latest);
+      assert.equal(manager.contextHelp, latest);
     });
 
     it("does not mount a request that completes after dismissal", async () => {
@@ -709,10 +751,10 @@ describe("hover", () => {
       lumine.commands.dispatch(editorView, "hover:toggle");
       await microtasks();
       lumine.commands.dispatch(editorView, "hover:dismiss");
-      expect(signal.aborted).toBe(true);
+      assert.equal(signal.aborted, true);
       resolveHelp({ contents: { kind: "markdown", value: "late docs" } });
       await microtasks();
-      expect(overlayItem(editor)).toBeNull();
+      assert.equal(overlayItem(editor), null);
     });
 
     it("cancels a pending hover answer when the mouse wheel reaches its editor", async () => {
@@ -730,10 +772,10 @@ describe("hover", () => {
       editorView.dispatchEvent(
         new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -100 }),
       );
-      expect(signal.aborted).toBe(true);
+      assert.equal(signal.aborted, true);
       resolveHelp({ contents: { kind: "markdown", value: "late docs" } });
       await microtasks();
-      expect(overlayItem(editor)).toBeNull();
+      assert.equal(overlayItem(editor), null);
     });
 
     it("keeps the newer request when an older provider finishes last", async () => {
@@ -753,14 +795,14 @@ describe("hover", () => {
       await newer;
       answers[0]({ contents: { kind: "markdown", value: "older docs" } });
       await older;
-      expect(overlayItem(editor).textContent).toContain("newer docs");
-      expect(overlayItem(editor).textContent).not.toContain("older docs");
+      assert.ok(overlayItem(editor).textContent.includes("newer docs"));
+      assert.ok(!overlayItem(editor).textContent.includes("older docs"));
     });
 
-    it("disposes a rendered node when dismissal wins the rendering race", async () => {
+    it("disposes a rendered node when dismissal wins the rendering race", async (t) => {
       addHoverProvider(async () => ({ contents: { kind: "markdown", value: "docs" } }));
       let finishRender;
-      const dispose = jasmine.createSpy("dispose rendered content");
+      const dispose = t.mock.fn();
       const manager = mainModule.overlayManager;
       const registry = manager.contextHelp;
       disposables.add(
@@ -777,8 +819,8 @@ describe("hover", () => {
       lumine.commands.dispatch(editorView, "hover:dismiss");
       finishRender({ element: document.createElement("div"), dispose });
       await microtasks();
-      expect(dispose).toHaveBeenCalledTimes(1);
-      expect(overlayItem(editor)).toBeNull();
+      assert.equal(dispose.mock.callCount(), 1);
+      assert.equal(overlayItem(editor), null);
     });
 
     it("cancels requests when the source editor is destroyed", async () => {
@@ -794,7 +836,7 @@ describe("hover", () => {
       editor.destroy();
       resolveHelp({ contents: { kind: "markdown", value: "late docs" } });
       await microtasks();
-      expect(mainModule.overlayManager.overlayElement).toBeNull();
+      assert.equal(mainModule.overlayManager.overlayElement, null);
     });
 
     it("cancels requests when the registry service disappears", async () => {
@@ -810,8 +852,8 @@ describe("hover", () => {
       await lumine.packages.deactivatePackage("documentation-view");
       resolveHelp({ contents: { kind: "markdown", value: "late docs" } });
       await microtasks();
-      expect(mainModule.overlayManager.contextHelp).toBeNull();
-      expect(overlayItem(editor)).toBeNull();
+      assert.equal(mainModule.overlayManager.contextHelp, null);
+      assert.equal(overlayItem(editor), null);
     });
 
     it("keeps visible signature help when the documentation registry disconnects and reconnects", async () => {
@@ -819,20 +861,20 @@ describe("hover", () => {
       lumine.commands.dispatch(editorView, "hover:toggle-signature-help");
       await microtasks();
       const item = overlayItem(editor);
-      expect(item.querySelector(".hover-signature")).not.toBeNull();
+      assert.notEqual(item.querySelector(".hover-signature"), null);
       await lumine.packages.deactivatePackage("documentation-view");
-      expect(mainModule.overlayManager.contextHelp).toBeNull();
-      expect(overlayItem(editor)).toBe(item);
+      assert.equal(mainModule.overlayManager.contextHelp, null);
+      assert.equal(overlayItem(editor), item);
       await lumine.packages.activatePackage("documentation-view");
-      expect(mainModule.overlayManager.contextHelp).not.toBeNull();
-      expect(overlayItem(editor)).toBe(item);
+      assert.notEqual(mainModule.overlayManager.contextHelp, null);
+      assert.equal(overlayItem(editor), item);
     });
 
     it("removes documentation without aborting a signature request already replacing it", async () => {
       addHoverProvider(async () => ({ contents: { kind: "markdown", value: "docs" } }));
       lumine.commands.dispatch(editorView, "hover:toggle");
       await microtasks();
-      expect(overlayItem(editor).textContent).toContain("docs");
+      assert.ok(overlayItem(editor).textContent.includes("docs"));
       let resolveSignature;
       addSignatureProvider({
         getSignature: () =>
@@ -843,10 +885,10 @@ describe("hover", () => {
       lumine.commands.dispatch(editorView, "hover:toggle-signature-help");
       await microtasks();
       await lumine.packages.deactivatePackage("documentation-view");
-      expect(overlayItem(editor)).toBeNull();
+      assert.equal(overlayItem(editor), null);
       resolveSignature(structuredClone(SIGNATURE_HELP));
       await microtasks();
-      expect(overlayItem(editor).querySelector(".hover-signature")).not.toBeNull();
+      assert.notEqual(overlayItem(editor).querySelector(".hover-signature"), null);
     });
 
     it("keeps a visible signature while cancelling a pending documentation request", async () => {
@@ -866,7 +908,7 @@ describe("hover", () => {
       await lumine.packages.deactivatePackage("documentation-view");
       resolveHelp({ contents: { kind: "markdown", value: "late documentation" } });
       await request;
-      expect(overlayItem(editor)).toBe(item);
+      assert.equal(overlayItem(editor), item);
     });
 
     it("does not mount a provider result after the package is deactivated", async () => {
@@ -883,8 +925,8 @@ describe("hover", () => {
       await lumine.packages.deactivatePackage("hover");
       resolveHelp({ contents: { kind: "markdown", value: "late docs" } });
       await microtasks();
-      expect(manager.overlayElement).toBeNull();
-      expect(overlayItem(editor)).toBeNull();
+      assert.equal(manager.overlayElement, null);
+      assert.equal(overlayItem(editor), null);
     });
 
     it("lets the toolbar receive Enter without dismissing its subject first", async () => {
@@ -895,24 +937,24 @@ describe("hover", () => {
       editorView.getComponent().updateSync();
       await frames();
       const button = item.querySelector(".hover-open-documentation");
-      expect(button.classList.contains("icon-book")).toBe(true);
-      expect(button.textContent).toBe("");
-      expect(button.getAttribute("aria-label")).toBe("Open in Documentation View");
-      expect(button.title).toBe("Open in Documentation View");
-      expect(getComputedStyle(button.parentElement).position).toBe("absolute");
+      assert.equal(button.classList.contains("icon-book"), true);
+      assert.equal(button.textContent, "");
+      assert.equal(button.getAttribute("aria-label"), "Open in Documentation View");
+      assert.equal(button.title, "Open in Documentation View");
+      assert.equal(getComputedStyle(button.parentElement).position, "absolute");
       button.focus();
-      expect(document.activeElement).toBe(button);
-      expect(getComputedStyle(button.parentElement).opacity).toBe("1");
+      assert.equal(document.activeElement, button);
+      assert.equal(getComputedStyle(button.parentElement).opacity, "1");
       button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      expect(overlayItem(editor)).toBe(item);
+      assert.equal(overlayItem(editor), item);
       button.click();
       await microtasks();
-      expect(overlayItem(editor)).toBeNull();
-      expect(lumine.workspace.getRightDock().isVisible()).toBe(true);
+      assert.equal(overlayItem(editor), null);
+      assert.equal(lumine.workspace.getRightDock().isVisible(), true);
     });
 
     async function showInteractiveContent(tag) {
-      const clicked = jasmine.createSpy("provider action");
+      const clicked = testMocks.fn();
       addHoverProvider(async () => ({
         contents: {
           render() {
@@ -944,31 +986,31 @@ describe("hover", () => {
     }
 
     for (const tag of ["button", "a"]) {
-      it(`keeps a provider ${tag} focused for activation and keyboard navigation`, async () => {
+      it(`keeps a provider ${tag} focused for activation and keyboard navigation`, async (t) => {
         const { item, control, clicked } = await showInteractiveContent(tag);
-        expect(document.activeElement).toBe(control);
+        assert.equal(document.activeElement, control);
         control.querySelector("span").dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-        expect(document.activeElement).toBe(control);
-        const keydown = jasmine.createSpy("provider keydown");
+        assert.equal(document.activeElement, control);
+        const keydown = t.mock.fn();
         control.addEventListener("keydown", keydown);
         for (const key of ["Enter", " ", "Tab"]) {
           const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
           control.dispatchEvent(event);
-          expect(keydown).toHaveBeenCalledWith(event);
-          expect(event.defaultPrevented).toBe(false);
-          expect(overlayItem(editor)).toBe(item);
-          expect(document.activeElement).toBe(control);
+          assert.ok(keydown.mock.calls.some((call) => isDeepStrictEqual(call.arguments, [event])));
+          assert.equal(event.defaultPrevented, false);
+          assert.equal(overlayItem(editor), item);
+          assert.equal(document.activeElement, control);
         }
         control.click();
-        expect(clicked).toHaveBeenCalledTimes(1);
-        expect(overlayItem(editor)).toBe(item);
+        assert.equal(clicked.mock.callCount(), 1);
+        assert.equal(overlayItem(editor), item);
       });
 
       it(`returns typing from a provider ${tag} to the editor and dismisses the overlay`, async () => {
         const { control } = await showInteractiveContent(tag);
         control.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true }));
-        expect(overlayItem(editor)).toBeNull();
-        expect(editorView.hasFocus()).toBe(true);
+        assert.equal(overlayItem(editor), null);
+        assert.equal(editorView.hasFocus(), true);
       });
 
       it(`dismisses a focused provider ${tag} on Escape even with modifiers`, async () => {
@@ -976,23 +1018,23 @@ describe("hover", () => {
         control.dispatchEvent(
           new KeyboardEvent("keydown", { key: "Escape", ctrlKey: true, bubbles: true }),
         );
-        expect(overlayItem(editor)).toBeNull();
+        assert.equal(overlayItem(editor), null);
       });
     }
 
     it("does not treat an outside button as an overlay action", async () => {
       const { item } = await showInteractiveContent("button");
       const outside = document.createElement("button");
-      jasmine.attachToDOM(outside);
+      globalThis.attachToDOM(outside);
       outside.focus();
       outside.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      expect(overlayItem(editor)).not.toBe(item);
-      expect(overlayItem(editor)).toBeNull();
+      assert.notEqual(overlayItem(editor), item);
+      assert.equal(overlayItem(editor), null);
     });
 
-    it("opens the same snapshot in the panel with fresh provider content", async () => {
+    it("opens the same snapshot in the panel with fresh provider content", async (t) => {
       const created = [];
-      const getHelp = jasmine.createSpy("getHelp").and.resolveTo({
+      const response = {
         contents: {
           render() {
             const element = document.createElement("button");
@@ -1002,25 +1044,26 @@ describe("hover", () => {
             return element;
           },
         },
-      });
+      };
+      const getHelp = t.mock.fn(async () => response);
       addHoverProvider(getHelp);
       lumine.commands.dispatch(editorView, "hover:toggle");
       await microtasks();
       const item = overlayItem(editor);
       const button = item.querySelector(".hover-open-documentation");
-      expect(button).not.toBeNull();
+      assert.notEqual(button, null);
       const original = item.querySelector(".context-help-provided button");
       button.click();
       await microtasks();
-      expect(getHelp).toHaveBeenCalledTimes(1);
-      expect(created.length).toBe(2);
-      expect(created[0]).toBe(original);
-      expect(created[1]).not.toBe(original);
-      expect(created[1].isConnected).toBe(true);
+      assert.equal(getHelp.mock.callCount(), 1);
+      assert.equal(created.length, 2);
+      assert.equal(created[0], original);
+      assert.notEqual(created[1], original);
+      assert.equal(created[1].isConnected, true);
       created[1].click();
-      expect(created[1].classList.contains("clicked")).toBe(true);
-      expect(overlayItem(editor)).toBeNull();
-      expect(editorView.hasFocus()).toBe(true);
+      assert.equal(created[1].classList.contains("clicked"), true);
+      assert.equal(overlayItem(editor), null);
+      assert.equal(editorView.hasFocus(), true);
     });
 
     it("hides the panel action when the optional panel service is removed", async () => {
@@ -1029,10 +1072,10 @@ describe("hover", () => {
       await microtasks();
       const manager = mainModule.overlayManager;
       const item = overlayItem(editor);
-      expect(item.querySelector(".hover-open-documentation")).not.toBeNull();
+      assert.notEqual(item.querySelector(".hover-open-documentation"), null);
       manager.setContextHelpPanel(null);
-      expect(item.querySelector(".hover-open-documentation")).toBeNull();
-      expect(overlayItem(editor)).toBe(item);
+      assert.equal(item.querySelector(".hover-open-documentation"), null);
+      assert.equal(overlayItem(editor), item);
     });
   });
 
@@ -1043,40 +1086,42 @@ describe("hover", () => {
       const service = mainModule.provideHover();
 
       await service.toggleSignatureHelp(editor);
-      expect(overlayItem(editor)).not.toBeNull();
+      assert.notEqual(overlayItem(editor), null);
       await service.toggleSignatureHelp(fragment.editor);
 
-      expect(provider.getSignature.calls.mostRecent().args[0]).toBe(fragment.editor);
-      expect(overlayItem(editor)).toBeNull();
-      expect(overlayItem(fragment.editor)).not.toBeNull();
+      assert.equal(provider.getSignature.mock.calls.at(-1).arguments[0], fragment.editor);
+      assert.equal(overlayItem(editor), null);
+      assert.notEqual(overlayItem(fragment.editor), null);
     });
 
-    it("shows pointer and command hover in a fragment editor outside a workspace pane", async () => {
+    it("shows pointer and command hover in a fragment editor outside a workspace pane", async (t) => {
+      timers.enable({ apis: ["setTimeout"] });
       const fragment = addRegisteredEditor();
-      const hover = jasmine.createSpy("hover").and.resolveTo({
+      const response = {
         range: [
           [0, 0],
           [0, 3],
         ],
         contents: { kind: "markdown", value: "fragment docs" },
-      });
+      };
+      const hover = t.mock.fn(async () => response);
       addHoverProvider(hover, fragment.editor);
 
       movePointerTo(pixelFor([0, 1], fragment.editor), fragment.editor);
-      advanceClock(showDelay);
+      timers.tick(showDelay);
       await microtasks();
 
-      expect(hover).toHaveBeenCalled();
-      expect(hover.calls.mostRecent().args[0]).toBe(fragment.editor);
-      expect(overlayItem(fragment.editor).textContent).toContain("fragment docs");
+      assert.ok(hover.mock.callCount() > 0);
+      assert.equal(hover.mock.calls.at(-1).arguments[0], fragment.editor);
+      assert.ok(overlayItem(fragment.editor).textContent.includes("fragment docs"));
 
       lumine.commands.dispatch(fragment.view, "hover:dismiss");
       fragment.editor.setCursorBufferPosition([0, 1]);
       lumine.commands.dispatch(fragment.view, "hover:toggle");
       await microtasks();
 
-      expect(hover.calls.count()).toBe(2);
-      expect(overlayDecorations(fragment.editor).length).toBe(1);
+      assert.equal(hover.mock.callCount(), 2);
+      assert.equal(overlayDecorations(fragment.editor).length, 1);
     });
 
     it("shows signature help while typing in a registered fragment", async () => {
@@ -1089,9 +1134,10 @@ describe("hover", () => {
       fragment.editor.insertText("(");
       await microtasks();
 
-      expect(provider.getSignature).toHaveBeenCalled();
-      expect(provider.getSignature.calls.mostRecent().args[0]).toBe(fragment.editor);
-      expect(overlayItem(fragment.editor).querySelector(".hover-signature").textContent).toBe(
+      assert.ok(provider.getSignature.mock.callCount() > 0);
+      assert.equal(provider.getSignature.mock.calls.at(-1).arguments[0], fragment.editor);
+      assert.equal(
+        overlayItem(fragment.editor).querySelector(".hover-signature").textContent,
         "add(a: number, b: number): number",
       );
     });
@@ -1102,45 +1148,45 @@ describe("hover", () => {
         async () => ({ contents: { kind: "plaintext", value: "registered docs" } }),
         unregistered.editor,
       );
-      expect(mainModule.overlayManager.editorWatches.has(unregistered.editor)).toBe(true);
+      assert.equal(mainModule.overlayManager.editorWatches.has(unregistered.editor), true);
       lumine.commands.dispatch(unregistered.view, "hover:toggle");
       await microtasks();
-      expect(overlayDecorations(unregistered.editor).length).toBe(1);
+      assert.equal(overlayDecorations(unregistered.editor).length, 1);
 
       unregistered.registration.dispose();
-      expect(mainModule.overlayManager.editorWatches.has(unregistered.editor)).toBe(false);
-      expect(overlayDecorations(unregistered.editor).length).toBe(0);
+      assert.equal(mainModule.overlayManager.editorWatches.has(unregistered.editor), false);
+      assert.equal(overlayDecorations(unregistered.editor).length, 0);
 
       const destroyed = addRegisteredEditor();
-      expect(mainModule.overlayManager.editorWatches.has(destroyed.editor)).toBe(true);
+      assert.equal(mainModule.overlayManager.editorWatches.has(destroyed.editor), true);
 
       destroyed.editor.destroy();
-      expect(mainModule.overlayManager.editorWatches.has(destroyed.editor)).toBe(false);
+      assert.equal(mainModule.overlayManager.editorWatches.has(destroyed.editor), false);
     });
 
-    it("ignores an unregistered hidden editor without building its view", () => {
+    it("ignores an unregistered hidden editor without building its view", (t) => {
       const hidden = lumine.workspace.buildTextEditor({ mini: false });
-      const getView = spyOn(lumine.views, "getView").and.callThrough();
+      const getView = t.mock.method(lumine.views, "getView");
       disposables.add(
         new Disposable(() => {
           if (!hidden.isDestroyed()) hidden.destroy();
         }),
       );
 
-      expect(mainModule.overlayManager.editorWatches.has(hidden)).toBe(false);
-      expect(getView).not.toHaveBeenCalledWith(hidden);
+      assert.equal(mainModule.overlayManager.editorWatches.has(hidden), false);
+      assert.ok(!getView.mock.calls.some((call) => isDeepStrictEqual(call.arguments, [hidden])));
     });
 
     it("watches a registered viewer as a normal surface", () => {
       const viewer = addRegisteredEditor("viewer");
 
-      expect(mainModule.overlayManager.editorWatches.has(viewer.editor)).toBe(true);
+      assert.equal(mainModule.overlayManager.editorWatches.has(viewer.editor), true);
     });
   });
 
   describe("hover tooltips", () => {
-    it("shows rendered markdown from the provider for hover:toggle, and toggles it away", async () => {
-      const hover = jasmine.createSpy("hover").and.callFake(async () => ({
+    it("shows rendered markdown from the provider for hover:toggle, and toggles it away", async (t) => {
+      const hover = t.mock.fn(async () => ({
         range: [
           [0, 0],
           [0, 3],
@@ -1153,24 +1199,24 @@ describe("hover", () => {
       lumine.commands.dispatch(editorView, "hover:toggle");
       await microtasks();
 
-      expect(hover).toHaveBeenCalled();
-      const [hoveredEditor, point] = hover.calls.mostRecent().args;
-      expect(hoveredEditor).toBe(editor);
-      expect(point.isEqual([0, 1])).toBe(true);
+      assert.ok(hover.mock.callCount() > 0);
+      const [hoveredEditor, point] = hover.mock.calls.at(-1).arguments;
+      assert.equal(hoveredEditor, editor);
+      assert.equal(point.isEqual([0, 1]), true);
 
       const decorations = overlayDecorations(editor);
-      expect(decorations.length).toBe(1);
+      assert.equal(decorations.length, 1);
       const item = decorations[0].getProperties().item;
-      expect(item.classList.contains("hover-overlay-view-container")).toBe(true);
-      expect(item.querySelector("strong").textContent).toBe("Adds");
-      expect(item.textContent).toContain("numbers");
+      assert.equal(item.classList.contains("hover-overlay-view-container"), true);
+      assert.equal(item.querySelector("strong").textContent, "Adds");
+      assert.ok(item.textContent.includes("numbers"));
 
       // The provider range is marked with a highlight decoration.
       const highlights = editor
         .getHighlightDecorations()
         .filter((d) => d.getProperties().class === "hover-highlight-region");
-      expect(highlights.length).toBe(1);
-      expect(
+      assert.equal(highlights.length, 1);
+      assert.equal(
         highlights[0]
           .getMarker()
           .getBufferRange()
@@ -1178,34 +1224,36 @@ describe("hover", () => {
             [0, 0],
             [0, 3],
           ]),
-      ).toBe(true);
+        true,
+      );
 
       // Toggling again at the same position dismisses the tooltip.
       lumine.commands.dispatch(editorView, "hover:toggle");
       await microtasks();
-      expect(overlayDecorations(editor).length).toBe(0);
+      assert.equal(overlayDecorations(editor).length, 0);
     });
 
-    it("honors the hover delay when showing on cursor rest", async () => {
+    it("honors the hover delay when showing on cursor rest", async (t) => {
+      timers.enable({ apis: ["setTimeout"] });
       lumine.config.set("hover.showOnCursorMove", true);
-      const hover = jasmine.createSpy("hover").and.callFake(async () => ({
+      const hover = t.mock.fn(async () => ({
         contents: { kind: "markdown", value: "docs" },
       }));
       addHoverProvider(hover);
 
       editor.setCursorBufferPosition([0, 2]);
       await microtasks();
-      expect(hover).not.toHaveBeenCalled();
+      assert.equal(hover.mock.callCount(), 0);
 
-      advanceClock(showDelay - 1);
+      timers.tick(showDelay - 1);
       await microtasks();
-      expect(hover).not.toHaveBeenCalled();
-      expect(overlayDecorations(editor).length).toBe(0);
+      assert.equal(hover.mock.callCount(), 0);
+      assert.equal(overlayDecorations(editor).length, 0);
 
-      advanceClock(1);
+      timers.tick(1);
       await microtasks();
-      expect(hover).toHaveBeenCalled();
-      expect(overlayDecorations(editor).length).toBe(1);
+      assert.ok(hover.mock.callCount() > 0);
+      assert.equal(overlayDecorations(editor).length, 1);
     });
 
     it("dismisses the tooltip with the escape-bound dismiss command", async () => {
@@ -1218,19 +1266,19 @@ describe("hover", () => {
       }));
       lumine.commands.dispatch(editorView, "hover:toggle");
       await microtasks();
-      expect(overlayDecorations(editor).length).toBe(1);
+      assert.equal(overlayDecorations(editor).length, 1);
 
       // While an overlay is open the editor carries the class that scopes the
       // escape keybinding to it.
-      expect(editorView.classList.contains("hover-active")).toBe(true);
+      assert.equal(editorView.classList.contains("hover-active"), true);
       const bindings = lumine.keymaps
         .findKeyBindings({ keystrokes: "escape", target: editorView })
         .map((binding) => binding.command);
-      expect(bindings).toContain("hover:dismiss");
+      assert.ok(bindings.includes("hover:dismiss"));
 
       lumine.commands.dispatch(editorView, "hover:dismiss");
-      expect(overlayDecorations(editor).length).toBe(0);
-      expect(editorView.classList.contains("hover-active")).toBe(false);
+      assert.equal(overlayDecorations(editor).length, 0);
+      assert.equal(editorView.classList.contains("hover-active"), false);
     });
 
     describe("with the pointer", () => {
@@ -1241,6 +1289,7 @@ describe("hover", () => {
       let furtherOutside;
 
       beforeEach(async () => {
+        timers.enable({ apis: ["setTimeout"] });
         // Hiding well inside the show delay keeps the two paths apart: a
         // pointer that comes to rest off the text is dismissed by the show
         // path, and these specs are about the other one.
@@ -1264,30 +1313,30 @@ describe("hover", () => {
         furtherOutside = { left: end.left + 6 * charWidth, top: end.top };
 
         movePointerTo(inside);
-        advanceClock(showDelay);
+        timers.tick(showDelay);
         await microtasks();
         await frames();
-        expect(overlayDecorations(editor).length).toBe(1);
+        assert.equal(overlayDecorations(editor).length, 1);
       });
 
       it("retires the tooltip once the pointer has left the range, moving or not", () => {
         movePointerTo(outside);
-        advanceClock(hideDelay - 1);
+        timers.tick(hideDelay - 1);
         // Still moving, and away: a deadline every move pushed back would
         // never arrive, which is what left the tooltip standing over text it
         // no longer describes.
         movePointerTo(furtherOutside);
-        expect(overlayDecorations(editor).length).toBe(1);
+        assert.equal(overlayDecorations(editor).length, 1);
 
-        advanceClock(1);
-        expect(overlayDecorations(editor).length).toBe(0);
+        timers.tick(1);
+        assert.equal(overlayDecorations(editor).length, 0);
       });
 
       it("keeps the tooltip while the pointer moves within the range", async () => {
         movePointerTo(pixelFor([0, 2]));
-        advanceClock(hideDelay * 2);
+        timers.tick(hideDelay * 2);
         await microtasks();
-        expect(overlayDecorations(editor).length).toBe(1);
+        assert.equal(overlayDecorations(editor).length, 1);
       });
 
       it("retires the tooltip when the text scrolls out from under a still pointer", () => {
@@ -1299,28 +1348,28 @@ describe("hover", () => {
         component.updateSync();
         editorView.setScrollTop(component.getLineHeight() * 3);
         component.updateSync();
-        expect(editorView.getScrollTop()).toBeGreaterThan(0);
+        assert.ok(editorView.getScrollTop() > 0);
 
-        advanceClock(hideDelay);
-        expect(overlayDecorations(editor).length).toBe(0);
+        timers.tick(hideDelay);
+        assert.equal(overlayDecorations(editor).length, 0);
       });
 
       it("keeps the tooltip while the pointer is over it", () => {
         movePointerTo(outside);
         overlayItem(editor).dispatchEvent(new MouseEvent("mouseenter"));
-        advanceClock(hideDelay * 2);
-        expect(overlayDecorations(editor).length).toBe(1);
+        timers.tick(hideDelay * 2);
+        assert.equal(overlayDecorations(editor).length, 1);
 
         // Leaving the tooltip starts the countdown again.
         overlayItem(editor).dispatchEvent(new MouseEvent("mouseleave"));
-        advanceClock(hideDelay);
-        expect(overlayDecorations(editor).length).toBe(0);
+        timers.tick(hideDelay);
+        assert.equal(overlayDecorations(editor).length, 0);
       });
 
       it("retires the tooltip when the pointer leaves the editor", () => {
         editorView.dispatchEvent(new MouseEvent("mouseleave"));
-        advanceClock(hideDelay);
-        expect(overlayDecorations(editor).length).toBe(0);
+        timers.tick(hideDelay);
+        assert.equal(overlayDecorations(editor).length, 0);
       });
 
       it("waits out the hide delay however short the show delay is", async () => {
@@ -1330,17 +1379,17 @@ describe("hover", () => {
         lumine.config.set("hover.showDelay", 1);
         lumine.config.set("hover.hideDelay", 500);
         movePointerTo(inside);
-        advanceClock(1);
+        timers.tick(1);
         await microtasks();
-        expect(overlayDecorations(editor).length).toBe(1);
+        assert.equal(overlayDecorations(editor).length, 1);
 
         movePointerTo(outside);
-        advanceClock(499);
+        timers.tick(499);
         await microtasks();
-        expect(overlayDecorations(editor).length).toBe(1);
+        assert.equal(overlayDecorations(editor).length, 1);
 
-        advanceClock(1);
-        expect(overlayDecorations(editor).length).toBe(0);
+        timers.tick(1);
+        assert.equal(overlayDecorations(editor).length, 0);
       });
 
       it("retires the tooltip the moment a key is pressed", () => {
@@ -1350,7 +1399,7 @@ describe("hover", () => {
         editorView.dispatchEvent(
           new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true }),
         );
-        expect(overlayDecorations(editor).length).toBe(1);
+        assert.equal(overlayDecorations(editor).length, 1);
 
         // Anything else, and the reader has gone back to work. No delay: the
         // cursor moving used to be noticed a show delay later and acted on a
@@ -1358,16 +1407,16 @@ describe("hover", () => {
         editorView.dispatchEvent(
           new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
         );
-        expect(overlayDecorations(editor).length).toBe(0);
+        assert.equal(overlayDecorations(editor).length, 0);
       });
 
       it("retires the tooltip the moment a click lands outside it", () => {
         overlayItem(editor).dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-        expect(overlayDecorations(editor).length).toBe(1);
+        assert.equal(overlayDecorations(editor).length, 1);
 
         // No delay: a click elsewhere is not an ambiguous signal.
         editorView.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-        expect(overlayDecorations(editor).length).toBe(0);
+        assert.equal(overlayDecorations(editor).length, 0);
       });
 
       it("keeps the tooltip when the pointer leaves it and comes straight back", () => {
@@ -1380,23 +1429,23 @@ describe("hover", () => {
         // Long enough for both delays: the hide is cancelled by coming back,
         // and the request left pending over the text must not answer for a
         // position the pointer has left.
-        advanceClock(Math.max(showDelay, hideDelay) * 2);
-        expect(overlayDecorations(editor).length).toBe(1);
+        timers.tick(Math.max(showDelay, hideDelay) * 2);
+        assert.equal(overlayDecorations(editor).length, 1);
       });
 
-      it("keeps the tooltip while its text is selected", () => {
+      it("keeps the tooltip while its text is selected", (t) => {
         const selection = selectTooltipContents();
-        const read = spyOn(selection, "toString").and.callThrough();
+        const read = t.mock.method(selection, "toString");
         movePointerTo(outside);
-        advanceClock(hideDelay * 2);
-        expect(overlayDecorations(editor).length).toBe(1);
-        expect(read).not.toHaveBeenCalled();
+        timers.tick(hideDelay * 2);
+        assert.equal(overlayDecorations(editor).length, 1);
+        assert.equal(read.mock.callCount(), 0);
 
         // Once the selection is gone the pointer decides again.
         window.getSelection().removeAllRanges();
         movePointerTo(furtherOutside);
-        advanceClock(hideDelay);
-        expect(overlayDecorations(editor).length).toBe(0);
+        timers.tick(hideDelay);
+        assert.equal(overlayDecorations(editor).length, 0);
       });
 
       it("copies the tooltip's selection rather than the editor's", () => {
@@ -1408,23 +1457,25 @@ describe("hover", () => {
         selectTooltipContents();
 
         lumine.commands.dispatch(editorView, "core:copy");
-        expect(lumine.clipboard.read()).toBe("docs");
+        assert.equal(lumine.clipboard.read(), "docs");
 
         // With nothing selected in it the editor's own copy runs as before.
         window.getSelection().removeAllRanges();
         lumine.commands.dispatch(editorView, "core:copy");
-        expect(lumine.clipboard.read()).toBe("second");
+        assert.equal(lumine.clipboard.read(), "second");
       });
     });
 
-    it("does not look through a block decoration for source text", async () => {
-      const hover = jasmine.createSpy("hover").and.resolveTo({
+    it("does not look through a block decoration for source text", async (t) => {
+      timers.enable({ apis: ["setTimeout"] });
+      const response = {
         range: [
           [1, 0],
           [1, 6],
         ],
         contents: { kind: "markdown", value: "docs behind the result" },
-      });
+      };
+      const hover = t.mock.fn(async () => response);
       addHoverProvider(hover);
 
       const result = document.createElement("div");
@@ -1453,14 +1504,15 @@ describe("hover", () => {
           clientY: resultRect.top + resultRect.height / 2,
         }),
       );
-      advanceClock(showDelay);
+      timers.tick(showDelay);
       await microtasks();
 
-      expect(hover).not.toHaveBeenCalled();
-      expect(overlayDecorations(editor).length).toBe(0);
+      assert.equal(hover.mock.callCount(), 0);
+      assert.equal(overlayDecorations(editor).length, 0);
     });
 
-    it("shows pointer hover in an editor that is not active", async () => {
+    it("shows pointer hover in an editor that is not active", async (t) => {
+      timers.enable({ apis: ["setTimeout"] });
       const otherEditor = await lumine.workspace.open(undefined, {
         split: "right",
         activatePane: false,
@@ -1472,28 +1524,30 @@ describe("hover", () => {
       // Keep the first row in the inactive pane's viewport.
       otherView.setScrollTop(0);
 
-      const hover = jasmine.createSpy("hover").and.resolveTo({
+      const response = {
         range: [
           [0, 0],
           [0, 5],
         ],
         contents: { kind: "markdown", value: "other docs" },
-      });
+      };
+      const hover = t.mock.fn(async () => response);
       addHoverProvider(hover);
 
       movePointerTo(pixelFor([0, 2], otherEditor), otherEditor);
-      advanceClock(showDelay);
+      timers.tick(showDelay);
       await microtasks();
 
-      expect(lumine.workspace.getActiveTextEditor()).toBe(editor);
-      expect(hover).toHaveBeenCalled();
-      expect(hover.calls.mostRecent().args[0]).toBe(otherEditor);
-      expect(overlayDecorations(otherEditor).length).toBe(1);
-      expect(overlayDecorations(editor).length).toBe(0);
-      expect(otherView.classList.contains("hover-active")).toBe(true);
+      assert.equal(lumine.workspace.getActiveTextEditor(), editor);
+      assert.ok(hover.mock.callCount() > 0);
+      assert.equal(hover.mock.calls.at(-1).arguments[0], otherEditor);
+      assert.equal(overlayDecorations(otherEditor).length, 1);
+      assert.equal(overlayDecorations(editor).length, 0);
+      assert.equal(otherView.classList.contains("hover-active"), true);
     });
 
     it("dismisses the tooltip when the cursor leaves the hovered range", async () => {
+      timers.enable({ apis: ["setTimeout"] });
       addHoverProvider(async () => ({
         range: [
           [0, 0],
@@ -1503,21 +1557,22 @@ describe("hover", () => {
       }));
       lumine.commands.dispatch(editorView, "hover:toggle");
       await microtasks();
-      expect(overlayDecorations(editor).length).toBe(1);
+      assert.equal(overlayDecorations(editor).length, 1);
 
       // The cursor leaving is noticed on the show delay and acted on after the
       // hide delay, the one deadline every way of losing a tooltip goes
       // through.
       editor.setCursorBufferPosition([1, 3]);
-      advanceClock(showDelay);
+      timers.tick(showDelay);
       await microtasks();
-      expect(overlayDecorations(editor).length).toBe(1);
+      assert.equal(overlayDecorations(editor).length, 1);
 
-      advanceClock(hideDelay);
-      expect(overlayDecorations(editor).length).toBe(0);
+      timers.tick(hideDelay);
+      assert.equal(overlayDecorations(editor).length, 0);
     });
 
     it("keeps the tooltip when the next symbol has nothing to say", async () => {
+      timers.enable({ apis: ["setTimeout"] });
       // Moving off a symbol onto one no provider answers for — a bracket, a
       // comma — is the pointer leaving, and leaving is the hide delay's to
       // time. An empty answer used to retire the tooltip there and then,
@@ -1538,17 +1593,17 @@ describe("hover", () => {
       );
 
       movePointerTo(pixelFor([0, 1]));
-      advanceClock(1);
+      timers.tick(1);
       await microtasks();
-      expect(overlayDecorations(editor).length).toBe(1);
+      assert.equal(overlayDecorations(editor).length, 1);
 
       movePointerTo(pixelFor([0, 8]));
-      advanceClock(1);
+      timers.tick(1);
       await microtasks();
-      expect(overlayDecorations(editor).length).toBe(1);
+      assert.equal(overlayDecorations(editor).length, 1);
 
-      advanceClock(499);
-      expect(overlayDecorations(editor).length).toBe(0);
+      timers.tick(499);
+      assert.equal(overlayDecorations(editor).length, 0);
     });
 
     it("stacks what every provider has to say, the highest priority first", async () => {
@@ -1576,9 +1631,9 @@ describe("hover", () => {
       await microtasks();
 
       const sections = overlayItem(editor).querySelectorAll(".context-help-section");
-      expect(sections.length).toBe(2);
-      expect(sections[0].textContent).toContain("unused variable");
-      expect(sections[1].textContent).toContain("Adds two numbers.");
+      assert.equal(sections.length, 2);
+      assert.ok(sections[0].textContent.includes("unused variable"));
+      assert.ok(sections[1].textContent.includes("Adds two numbers."));
     });
 
     it("mounts an element a provider built for itself", async () => {
@@ -1593,10 +1648,10 @@ describe("hover", () => {
       await microtasks();
 
       const item = overlayItem(editor);
-      expect(item.querySelector(".provider-built")).toBe(built);
+      assert.equal(item.querySelector(".provider-built"), built);
       // The popover drops its prose padding for a section that lays out its own.
-      expect(item.querySelector(".context-help-section").classList).toContain(
-        "context-help-provided",
+      assert.ok(
+        item.querySelector(".context-help-section").classList.contains("context-help-provided"),
       );
     });
 
@@ -1614,13 +1669,13 @@ describe("hover", () => {
         frames: 30,
       });
       const thumb = item.querySelector(selector);
-      expect(getComputedStyle(thumb).cursor).toBe("default");
+      assert.equal(getComputedStyle(thumb).cursor, "default");
       thumb.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 50 }));
-      expect(pre.scrollLeft).toBeGreaterThan(0);
-      expect(item.querySelector(".hover-overlay-view").scrollLeft).toBe(0);
+      assert.ok(pre.scrollLeft > 0);
+      assert.ok(item.querySelector(".hover-overlay-view").scrollLeft === 0);
       mainModule.overlayManager.unmountOverlay();
       await frames();
-      expect(pre.classList.contains("lumine-scrollport")).toBeFalse();
+      assert.equal(pre.classList.contains("lumine-scrollport"), false);
     });
 
     for (const split of ["splitRight", "splitDown"]) {
@@ -1652,15 +1707,15 @@ describe("hover", () => {
         const divider = handle.getBoundingClientRect();
         const x = split === "splitRight" ? divider.left : box.left + 30;
         const y = split === "splitDown" ? divider.top : box.top + 40;
-        expect(item.contains(document.elementFromPoint(x, y))).toBeTrue();
+        assert.equal(item.contains(document.elementFromPoint(x, y)), true);
         const outside =
           split === "splitRight"
             ? document.elementFromPoint(x, divider.top + 5)
             : document.elementFromPoint(divider.right - 5, y);
-        expect(outside).toBe(handle);
+        assert.equal(outside, handle);
         mainModule.overlayManager.unmountOverlay();
         editorView.getComponent().updateSync();
-        expect(document.elementFromPoint(x, y)).toBe(handle);
+        assert.equal(document.elementFromPoint(x, y), handle);
       });
     }
 
@@ -1685,20 +1740,27 @@ describe("hover", () => {
 
       const paragraph = built.querySelector("p");
       const separator = built.querySelector("hr");
-      expect(Array.from(built.querySelectorAll(".hover-after-pre"))).toEqual([
+      assert.deepEqual(Array.from(built.querySelectorAll(".hover-after-pre")), [
         paragraph,
         separator,
       ]);
-      expect(Number.parseFloat(getComputedStyle(paragraph).marginTop)).toBeCloseTo(
-        Number.parseFloat(getComputedStyle(document.documentElement).fontSize) / 2,
+      assert.ok(
+        isCloseTo(
+          Number.parseFloat(getComputedStyle(paragraph).marginTop),
+          Number.parseFloat(getComputedStyle(document.documentElement).fontSize) / 2,
+        ),
       );
       const separatorStyle = getComputedStyle(separator);
-      expect(Number.parseFloat(separatorStyle.marginTop)).toBeCloseTo(
-        Number.parseFloat(separatorStyle.fontSize) * 0.6,
+      assert.ok(
+        isCloseTo(
+          Number.parseFloat(separatorStyle.marginTop),
+          Number.parseFloat(separatorStyle.fontSize) * 0.6,
+        ),
       );
 
       paragraph.classList.remove("hover-after-pre");
-      expect(getComputedStyle(paragraph).marginTop).toBe(
+      assert.equal(
+        getComputedStyle(paragraph).marginTop,
         getComputedStyle(paragraph.nextElementSibling).marginTop,
       );
     });
@@ -1722,31 +1784,34 @@ describe("hover", () => {
       const content = item.querySelector(".context-help-content");
       const toolbar = item.querySelector(".hover-toolbar");
       const sections = item.querySelectorAll(".context-help-section");
-      expect(getComputedStyle(item).backgroundColor).toBe("rgb(220, 230, 240)");
-      expect(getComputedStyle(toolbar).backgroundColor).toBe("rgb(220, 230, 240)");
+      assert.equal(getComputedStyle(item).backgroundColor, "rgb(220, 230, 240)");
+      assert.equal(getComputedStyle(toolbar).backgroundColor, "rgb(220, 230, 240)");
       const wrapper = item.closest("lumine-overlay");
       const arrowFill =
         wrapper.dataset.overlayPosition === "above" ? "borderTopColor" : "borderBottomColor";
-      expect(getComputedStyle(item, "::after")[arrowFill]).toBe("rgb(220, 230, 240)");
-      expect(getComputedStyle(toolbar).position).toBe("absolute");
-      expect(item.offsetHeight).toBe(content.offsetHeight + 2);
-      expect(getComputedStyle(content).overflowY).toBe("auto");
-      expect(getComputedStyle(content).maxHeight).toBe("300px");
-      expect(getComputedStyle(content).userSelect).toBe("text");
-      expect(getComputedStyle(sections[0]).paddingTop).toBe("6px");
-      expect(getComputedStyle(sections[0]).paddingLeft).toBe("12px");
-      expect(getComputedStyle(sections[1]).borderTopColor).toBe("rgb(10, 20, 30)");
-      expect(getComputedStyle(content.querySelector("lumine-text-editor")).borderTopColor).toBe(
+      assert.equal(getComputedStyle(item, "::after")[arrowFill], "rgb(220, 230, 240)");
+      assert.equal(getComputedStyle(toolbar).position, "absolute");
+      assert.equal(item.offsetHeight, content.offsetHeight + 2);
+      assert.equal(getComputedStyle(content).overflowY, "auto");
+      assert.equal(getComputedStyle(content).maxHeight, "300px");
+      assert.equal(getComputedStyle(content).userSelect, "text");
+      assert.equal(getComputedStyle(sections[0]).paddingTop, "6px");
+      assert.equal(getComputedStyle(sections[0]).paddingLeft, "12px");
+      assert.equal(getComputedStyle(sections[1]).borderTopColor, "rgb(10, 20, 30)");
+      assert.equal(
+        getComputedStyle(content.querySelector("lumine-text-editor")).borderTopColor,
         "rgb(10, 20, 30)",
       );
-      expect(getComputedStyle(content.querySelector(".context-help-plaintext")).whiteSpace).toBe(
+      assert.equal(
+        getComputedStyle(content.querySelector(".context-help-plaintext")).whiteSpace,
         "pre-wrap",
       );
     });
 
-    it("asks about the row when the pointer rests on the gutter", async () => {
-      const hover = jasmine.createSpy("hover").and.resolveTo(null);
-      const hoverGutter = jasmine.createSpy("hoverGutter").and.callFake(async () => ({
+    it("asks about the row when the pointer rests on the gutter", async (t) => {
+      timers.enable({ apis: ["setTimeout"] });
+      const hover = t.mock.fn(async () => null);
+      const hoverGutter = t.mock.fn(async () => ({
         contents: { kind: "markdown", value: "two problems on this line" },
       }));
       const provider = addHoverProvider(hover);
@@ -1770,22 +1835,22 @@ describe("hover", () => {
           clientY: lines.top + pixelFor([1, 0]).top,
         }),
       );
-      advanceClock(showDelay);
+      timers.tick(showDelay);
       await microtasks();
 
       // The row is the question, so the position-based method is not asked at
       // a column the pointer never rested on.
-      expect(hover).not.toHaveBeenCalled();
-      expect(hoverGutter).toHaveBeenCalled();
-      expect(hoverGutter.calls.mostRecent().args[1]).toBe(1);
-      expect(overlayDecorations(editor).length).toBe(1);
+      assert.equal(hover.mock.callCount(), 0);
+      assert.ok(hoverGutter.mock.callCount() > 0);
+      assert.equal(hoverGutter.mock.calls.at(-1).arguments[1], 1);
+      assert.equal(overlayDecorations(editor).length, 1);
 
       // An answer without a range stands for the whole row, so the highlight
       // covers the line and the pointer can travel along it.
       const highlight = editor
         .getHighlightDecorations()
         .find((d) => d.getProperties().class === "hover-highlight-region");
-      expect(
+      assert.equal(
         highlight
           .getMarker()
           .getBufferRange()
@@ -1793,7 +1858,8 @@ describe("hover", () => {
             [1, 0],
             [1, editor.lineTextForBufferRow(1).length],
           ]),
-      ).toBe(true);
+        true,
+      );
     });
 
     it("renders fenced code blocks as embedded read-only editors and destroys them on dismiss", async () => {
@@ -1804,15 +1870,15 @@ describe("hover", () => {
       await microtasks();
 
       const item = overlayItem(editor);
-      expect(item).not.toBeNull();
+      assert.notEqual(item, null);
       const embedded = item.querySelector("lumine-text-editor");
-      expect(embedded).not.toBeNull();
+      assert.notEqual(embedded, null);
       const model = embedded.getModel();
-      expect(model.getText()).toBe("let x = 1;");
-      expect(item.textContent).toContain("Some docs.");
+      assert.equal(model.getText(), "let x = 1;");
+      assert.ok(item.textContent.includes("Some docs."));
 
       lumine.commands.dispatch(editorView, "hover:dismiss");
-      expect(model.isDestroyed()).toBe(true);
+      assert.equal(model.isDestroyed(), true);
     });
 
     it("sizes the tooltip to a code block when the answer is nothing else", async () => {
@@ -1829,15 +1895,15 @@ describe("hover", () => {
       // block measures itself the moment it lands there.
       const item = overlayItem(editor);
       editorView.getComponent().updateSync();
-      expect(item.isConnected).toBe(true);
-      expect(item.getBoundingClientRect().width).toBeGreaterThan(100);
+      assert.equal(item.isConnected, true);
+      assert.ok(item.getBoundingClientRect().width > 100);
     });
 
-    it("passes wheel events from a short code block and tooltip padding to the editor and dismisses", async () => {
+    it("passes wheel events from a short code block and tooltip padding to the editor and dismisses", async (t) => {
       addHoverProvider(async () => ({
         contents: { kind: "markdown", value: "```js\nlet x = 1;\n```" },
       }));
-      const editorWheel = jasmine.createSpy("editorWheel");
+      const editorWheel = t.mock.fn();
       editorView.addEventListener("wheel", editorWheel);
       disposables.add(new Disposable(() => editorView.removeEventListener("wheel", editorWheel)));
       for (const targetKind of ["code", "content", "padding"]) {
@@ -1851,17 +1917,17 @@ describe("hover", () => {
         editorView.getComponent().updateSync();
         await frames(3);
         const code = embedded.querySelector(".line");
-        expect(code).not.toBeNull();
-        expect(code.textContent).toBe("let x = 1;");
-        expect(getComputedStyle(item).visibility).toBe("visible");
+        assert.notEqual(code, null);
+        assert.equal(code.textContent, "let x = 1;");
+        assert.equal(getComputedStyle(item).visibility, "visible");
 
         const targets = { code, content: item.querySelector(".hover-overlay-view"), padding: item };
-        editorWheel.calls.reset();
+        editorWheel.mock.resetCalls();
         targets[targetKind].dispatchEvent(
           new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 100 }),
         );
-        expect(editorWheel).toHaveBeenCalledTimes(1);
-        expect(overlayItem(editor)).toBeNull();
+        assert.equal(editorWheel.mock.callCount(), 1);
+        assert.equal(overlayItem(editor), null);
       }
     });
 
@@ -1880,12 +1946,12 @@ describe("hover", () => {
       const item = overlayItem(editor);
       const embedded = item.querySelector("lumine-text-editor");
       const model = embedded.getModel();
-      expect(model.isSoftWrapped()).toBe(true);
-      expect(model.displayLayer.softWrapColumn).toBe(model.unwrappedLineLengthLimit);
-      expect(model.getScreenLineCount()).toBe(1);
-      expect(model.lineTextForScreenRow(0)).toBe(code);
+      assert.equal(model.isSoftWrapped(), true);
+      assert.equal(model.displayLayer.softWrapColumn, model.unwrappedLineLengthLimit);
+      assert.equal(model.getScreenLineCount(), 1);
+      assert.equal(model.lineTextForScreenRow(0), code);
       embedded.getComponent().updateSync();
-      expect(item.getBoundingClientRect().width).toBeGreaterThan(100);
+      assert.ok(item.getBoundingClientRect().width > 100);
     });
 
     it("renders plaintext contents literally and keeps raw HTML in markdown as text", async () => {
@@ -1894,7 +1960,8 @@ describe("hover", () => {
       }));
       lumine.commands.dispatch(editorView, "hover:toggle");
       await microtasks();
-      expect(overlayItem(editor).querySelector(".context-help-plaintext").textContent).toBe(
+      assert.equal(
+        overlayItem(editor).querySelector(".context-help-plaintext").textContent,
         "a < b & c",
       );
       lumine.commands.dispatch(editorView, "hover:dismiss");
@@ -1907,18 +1974,18 @@ describe("hover", () => {
       lumine.commands.dispatch(editorView, "hover:toggle");
       await microtasks();
       const item = overlayItem(editor);
-      expect(item.querySelector("pre")).toBeNull();
-      expect(item.textContent).toContain("<pre>");
+      assert.equal(item.querySelector("pre"), null);
+      assert.ok(item.textContent.includes("<pre>"));
     });
 
-    it("shows nothing when every provider answers null", async () => {
-      const hover = jasmine.createSpy("hover").and.resolveTo(null);
+    it("shows nothing when every provider answers null", async (t) => {
+      const hover = t.mock.fn(async () => null);
       addHoverProvider(hover);
       lumine.commands.dispatch(editorView, "hover:toggle");
       await microtasks();
-      expect(hover).toHaveBeenCalled();
-      expect(overlayDecorations(editor).length).toBe(0);
-      expect(editorView.classList.contains("hover-active")).toBe(false);
+      assert.ok(hover.mock.callCount() > 0);
+      assert.equal(overlayDecorations(editor).length, 0);
+      assert.equal(editorView.classList.contains("hover-active"), false);
     });
   });
 
@@ -1928,7 +1995,7 @@ describe("hover", () => {
       let content;
       let editorWheel;
 
-      beforeEach(async () => {
+      beforeEach(async (t) => {
         const documentation = "Scrolling documentation.\n\n".repeat(50);
         if (type === "hover") {
           addHoverProvider(async () => ({
@@ -1950,17 +2017,17 @@ describe("hover", () => {
         content.style.maxHeight = "40px";
         editorView.getComponent().updateSync();
         await frames(3);
-        expect(item.isConnected).toBe(true);
-        expect(getComputedStyle(item).visibility).toBe("visible");
-        expect(content.scrollHeight).toBeGreaterThan(content.clientHeight);
+        assert.equal(item.isConnected, true);
+        assert.equal(getComputedStyle(item).visibility, "visible");
+        assert.ok(content.scrollHeight > content.clientHeight);
 
-        editorWheel = jasmine.createSpy("editorWheel");
+        editorWheel = t.mock.fn();
         editorView.addEventListener("wheel", editorWheel);
         disposables.add(new Disposable(() => editorView.removeEventListener("wheel", editorWheel)));
       });
 
       function wheel(deltaY, deltaX = 0, target = content.firstElementChild) {
-        editorWheel.calls.reset();
+        editorWheel.mock.resetCalls();
         const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY, deltaX });
         target.dispatchEvent(event);
         return event;
@@ -1968,8 +2035,8 @@ describe("hover", () => {
 
       it("prefers placement above the source", () => {
         const properties = overlayDecorations(editor)[0].getProperties();
-        expect(properties.side).toBe("above");
-        expect(properties.lockSide).toBe(true);
+        assert.equal(properties.side, "above");
+        assert.equal(properties.lockSide, true);
       });
 
       it("highlights the shared scrollbar thumb under the pointer and removes it on dismissal", async () => {
@@ -1992,40 +2059,42 @@ describe("hover", () => {
         const rect = thumb.getBoundingClientRect();
         const x = Math.round(rect.left + rect.width / 2);
         const y = Math.round(rect.top + rect.height / 2);
-        expect(getComputedStyle(thumb).cursor).toBe("default");
-        expect(getComputedStyle(content).userSelect).toBe("text");
+        assert.equal(getComputedStyle(thumb).cursor, "default");
+        assert.equal(getComputedStyle(content).userSelect, "text");
         item.style.setProperty("--scrollbar-color-editor-hover", "rgb(10, 20, 30)");
         try {
           await move(x - 30, y);
           await waitForFrames(() => !thumb.matches(":hover"), { frames: 30 });
-          expect(getComputedStyle(thumb).backgroundColor).not.toBe("rgb(10, 20, 30)");
+          assert.notEqual(getComputedStyle(thumb).backgroundColor, "rgb(10, 20, 30)");
           await move(x, y);
           await waitForFrames(() => thumb.matches(":hover"), {
             frames: 30,
             description: "pointer over thumb",
           });
-          expect(getComputedStyle(thumb).backgroundColor).toBe("rgb(10, 20, 30)");
+          assert.equal(getComputedStyle(thumb).backgroundColor, "rgb(10, 20, 30)");
           wheel(20, 0, thumb);
-          expect(content.scrollTop).toBeGreaterThan(0);
-          expect(editorWheel).not.toHaveBeenCalled();
-          expect(overlayItem(editor)).toBe(item);
+          assert.ok(content.scrollTop > 0);
+          assert.equal(editorWheel.mock.callCount(), 0);
+          assert.equal(overlayItem(editor), item);
           lumine.commands.dispatch(editorView, "hover:dismiss");
           await frames();
-          expect(item.querySelector(".lumine-scrollbar-overlay")).toBeNull();
-          expect(content.classList.contains("lumine-scrollport")).toBeFalse();
+          assert.equal(item.querySelector(".lumine-scrollbar-overlay"), null);
+          assert.equal(content.classList.contains("lumine-scrollport"), false);
         } finally {
           await move(1, 1);
         }
       });
 
-      it("keeps its initial side while open and chooses again after reopening", async () => {
+      it("keeps its initial side while open and chooses again after reopening", async (t) => {
         lumine.commands.dispatch(editorView, "hover:dismiss");
         const component = editorView.getComponent();
         let contentTop = 0;
-        spyOn(component.refs.content, "getBoundingClientRect").and.callFake(
+        t.mock.method(
+          component.refs.content,
+          "getBoundingClientRect",
           () => new DOMRect(100, contentTop, 500, 500),
         );
-        spyOn(component, "getWindowInnerHeight").and.returnValue(2000);
+        t.mock.method(component, "getWindowInnerHeight", () => 2000);
 
         async function openOverlay() {
           lumine.commands.dispatch(
@@ -2040,21 +2109,21 @@ describe("hover", () => {
 
         const firstItem = await openOverlay();
         const firstWrapper = firstItem.closest("lumine-overlay");
-        expect(firstWrapper.dataset.overlayPosition).toBe("below");
+        assert.equal(firstWrapper.dataset.overlayPosition, "below");
 
         // Moving the source down leaves enough room above. The current overlay
         // follows its source while keeping the side it initially selected.
         contentTop = 700;
-        expect(firstItem.offsetHeight).toBeLessThan(contentTop);
+        assert.ok(firstItem.offsetHeight < contentTop);
         component.updateSync();
         await frames(3);
-        expect(overlayItem(editor)).toBe(firstItem);
-        expect(firstWrapper.dataset.overlayPosition).toBe("below");
+        assert.equal(overlayItem(editor), firstItem);
+        assert.equal(firstWrapper.dataset.overlayPosition, "below");
 
         lumine.commands.dispatch(editorView, "hover:dismiss");
         const reopenedItem = await openOverlay();
-        expect(reopenedItem).not.toBe(firstItem);
-        expect(reopenedItem.closest("lumine-overlay").dataset.overlayPosition).toBe("above");
+        assert.notEqual(reopenedItem, firstItem);
+        assert.equal(reopenedItem.closest("lumine-overlay").dataset.overlayPosition, "above");
       });
 
       it("keeps wheel events inside a vertically scrollable overlay, including at its boundaries", () => {
@@ -2065,10 +2134,10 @@ describe("hover", () => {
           [0, 0, 100],
         ]) {
           content.scrollTop = scrollTop;
-          expect(wheel(deltaY, deltaX).defaultPrevented).toBe(false);
-          expect(editorWheel).not.toHaveBeenCalled();
+          assert.equal(wheel(deltaY, deltaX).defaultPrevented, false);
+          assert.equal(editorWheel.mock.callCount(), 0);
         }
-        expect(overlayItem(editor)).toBe(item);
+        assert.equal(overlayItem(editor), item);
       });
 
       it("keeps wheel events inside an overlay with only horizontal scrolling", () => {
@@ -2081,8 +2150,8 @@ describe("hover", () => {
         content.style.maxHeight = "none";
         content.style.overflowX = "auto";
         content.style.overflowY = "hidden";
-        expect(content.scrollWidth).toBeGreaterThan(content.clientWidth);
-        expect(content.scrollHeight).toBe(content.clientHeight);
+        assert.ok(content.scrollWidth > content.clientWidth);
+        assert.equal(content.scrollHeight, content.clientHeight);
 
         for (const [scrollLeft, deltaY, deltaX] of [
           [0, 0, -100],
@@ -2091,40 +2160,40 @@ describe("hover", () => {
           [0, 100, 0],
         ]) {
           content.scrollLeft = scrollLeft;
-          expect(wheel(deltaY, deltaX).defaultPrevented).toBe(false);
-          expect(editorWheel).not.toHaveBeenCalled();
+          assert.equal(wheel(deltaY, deltaX).defaultPrevented, false);
+          assert.equal(editorWheel.mock.callCount(), 0);
         }
-        expect(overlayItem(editor)).toBe(item);
+        assert.equal(overlayItem(editor), item);
       });
 
       it("dismisses on an editor wheel event even when the viewport cannot move", () => {
         editorView.setScrollTop(0);
         editorView.getComponent().updateSync();
         wheel(-100, 0, editorView);
-        expect(editorView.getScrollTop()).toBe(0);
-        expect(editorWheel).toHaveBeenCalledTimes(1);
-        expect(overlayItem(editor)).toBeNull();
+        assert.ok(editorView.getScrollTop() === 0);
+        assert.equal(editorWheel.mock.callCount(), 1);
+        assert.equal(overlayItem(editor), null);
       });
 
       it("dismisses when the mouse wheel targets another surface", () => {
         const outside = document.createElement("div");
-        jasmine.attachToDOM(outside);
+        globalThis.attachToDOM(outside);
         wheel(100, 0, outside);
-        expect(editorWheel).not.toHaveBeenCalled();
-        expect(overlayItem(editor)).toBeNull();
+        assert.equal(editorWheel.mock.callCount(), 0);
+        assert.equal(overlayItem(editor), null);
       });
 
       it("passes the wheel to the editor and dismisses when the panel no longer has scrollable content", () => {
         wheel(100);
-        expect(editorWheel).not.toHaveBeenCalled();
-        expect(overlayItem(editor)).toBe(item);
+        assert.equal(editorWheel.mock.callCount(), 0);
+        assert.equal(overlayItem(editor), item);
 
         content.replaceChildren(document.createTextNode("Short documentation."));
-        expect(content.scrollHeight).toBe(content.clientHeight);
-        expect(content.scrollWidth).toBe(content.clientWidth);
+        assert.equal(content.scrollHeight, content.clientHeight);
+        assert.equal(content.scrollWidth, content.clientWidth);
         wheel(100, 0, content);
-        expect(editorWheel).toHaveBeenCalledTimes(1);
-        expect(overlayItem(editor)).toBeNull();
+        assert.equal(editorWheel.mock.callCount(), 1);
+        assert.equal(overlayItem(editor), null);
       });
 
       it("blocks wheel events over padding and siblings when a descendant can scroll", () => {
@@ -2139,9 +2208,9 @@ describe("hover", () => {
         sibling.textContent = "Short documentation.";
         content.replaceChildren(scroller, sibling);
         content.style.maxHeight = "none";
-        expect(content.scrollHeight).toBe(content.clientHeight);
-        expect(content.scrollWidth).toBe(content.clientWidth);
-        expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
+        assert.equal(content.scrollHeight, content.clientHeight);
+        assert.equal(content.scrollWidth, content.clientWidth);
+        assert.ok(scroller.scrollHeight > scroller.clientHeight);
 
         for (const target of [tall, sibling, content, item]) {
           for (const [scrollTop, deltaY] of [
@@ -2149,24 +2218,24 @@ describe("hover", () => {
             [scroller.scrollHeight, 100],
           ]) {
             scroller.scrollTop = scrollTop;
-            expect(wheel(deltaY, 0, target).defaultPrevented).toBe(false);
-            expect(editorWheel).not.toHaveBeenCalled();
+            assert.equal(wheel(deltaY, 0, target).defaultPrevented, false);
+            assert.equal(editorWheel.mock.callCount(), 0);
           }
         }
-        expect(overlayItem(editor)).toBe(item);
+        assert.equal(overlayItem(editor), item);
 
         scroller.style.overflowY = "hidden";
         wheel(100, 0, sibling);
-        expect(editorWheel).toHaveBeenCalledTimes(1);
-        expect(overlayItem(editor)).toBeNull();
+        assert.equal(editorWheel.mock.callCount(), 1);
+        assert.equal(overlayItem(editor), null);
       });
 
       it("passes wheel events when overflowing content is clipped rather than scrollable", () => {
         content.style.overflow = "hidden";
-        expect(content.scrollHeight).toBeGreaterThan(content.clientHeight);
+        assert.ok(content.scrollHeight > content.clientHeight);
         wheel(100);
-        expect(editorWheel).toHaveBeenCalledTimes(1);
-        expect(overlayItem(editor)).toBeNull();
+        assert.equal(editorWheel.mock.callCount(), 1);
+        assert.equal(overlayItem(editor), null);
       });
 
       for (const hiddenTarget of ["scroller", "wrapper"]) {
@@ -2184,33 +2253,33 @@ describe("hover", () => {
           sibling.textContent = "Short documentation.";
           content.replaceChildren(wrapper, sibling);
           content.style.maxHeight = "none";
-          expect(content.scrollHeight).toBe(content.clientHeight);
-          expect(content.scrollWidth).toBe(content.clientWidth);
-          expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
+          assert.equal(content.scrollHeight, content.clientHeight);
+          assert.equal(content.scrollWidth, content.clientWidth);
+          assert.ok(scroller.scrollHeight > scroller.clientHeight);
 
-          expect(wheel(100, 0, sibling).defaultPrevented).toBe(false);
-          expect(editorWheel).not.toHaveBeenCalled();
-          expect(overlayItem(editor)).toBe(item);
+          assert.equal(wheel(100, 0, sibling).defaultPrevented, false);
+          assert.equal(editorWheel.mock.callCount(), 0);
+          assert.equal(overlayItem(editor), item);
 
           const hiddenNode = hiddenTarget === "wrapper" ? wrapper : scroller;
           hiddenNode.style.visibility = "hidden";
-          expect(getComputedStyle(scroller).visibility).toBe("hidden");
+          assert.equal(getComputedStyle(scroller).visibility, "hidden");
           wheel(100, 0, sibling);
-          expect(editorWheel).toHaveBeenCalledTimes(1);
-          expect(overlayItem(editor)).toBeNull();
+          assert.equal(editorWheel.mock.callCount(), 1);
+          assert.equal(overlayItem(editor), null);
         });
       }
     });
   }
 
   describe("signature help", () => {
-    it("reads a skipped closing character once and reuses it as a signature trigger", async () => {
+    it("reads a skipped closing character once and reuses it as a signature trigger", async (t) => {
       editor.setText("add()");
       editor.setCursorBufferPosition([0, 5]);
       await microtasks();
       const provider = addSignatureProvider({ triggerCharacters: () => new Set([")"]) });
-      const read = spyOn(editor, "getTextInBufferRange").and.callThrough();
-      const snapshot = spyOn(editor.getBuffer(), "getTextSnapshot").and.callThrough();
+      const read = t.mock.method(editor, "getTextInBufferRange");
+      const snapshot = t.mock.method(editor.getBuffer(), "getTextSnapshot");
 
       mainModule.overlayManager.checkSignatureCursorMove({
         cursor: editor.getLastCursor(),
@@ -2218,13 +2287,25 @@ describe("hover", () => {
         newBufferPosition: new Point(0, 5),
       });
 
-      expect(read).toHaveBeenCalledOnceWith(new Range([0, 4], [0, 5]));
-      expect(snapshot).not.toHaveBeenCalled();
-      expect(provider.getSignature).toHaveBeenCalledOnceWith(editor, new Point(0, 5), {
-        triggerKind: 2,
-        triggerCharacter: ")",
-        isRetrigger: false,
-      });
+      assert.deepEqual(
+        read.mock.calls.map((call) => call.arguments),
+        [[new Range([0, 4], [0, 5])]],
+      );
+      assert.equal(snapshot.mock.callCount(), 0);
+      assert.deepEqual(
+        provider.getSignature.mock.calls.map((call) => call.arguments),
+        [
+          [
+            editor,
+            new Point(0, 5),
+            {
+              triggerKind: 2,
+              triggerCharacter: ")",
+              isRetrigger: false,
+            },
+          ],
+        ],
+      );
       await microtasks();
     });
 
@@ -2237,24 +2318,24 @@ describe("hover", () => {
       editor.insertText("(");
       await microtasks();
 
-      expect(provider.getSignature).toHaveBeenCalled();
-      const [signatureEditor, point, context] = provider.getSignature.calls.mostRecent().args;
-      expect(signatureEditor).toBe(editor);
-      expect(point.isEqual([0, 4])).toBe(true);
-      expect(context).toEqual({ triggerKind: 2, triggerCharacter: "(", isRetrigger: false });
+      assert.ok(provider.getSignature.mock.callCount() > 0);
+      const [signatureEditor, point, context] = provider.getSignature.mock.calls.at(-1).arguments;
+      assert.equal(signatureEditor, editor);
+      assert.equal(point.isEqual([0, 4]), true);
+      assert.deepEqual(context, { triggerKind: 2, triggerCharacter: "(", isRetrigger: false });
 
       const decorations = overlayDecorations(editor);
-      expect(decorations.length).toBe(1);
+      assert.equal(decorations.length, 1);
       const item = decorations[0].getProperties().item;
       const signature = item.querySelector(".hover-signature");
-      expect(signature.textContent).toBe("add(a: number, b: number): number");
-      expect(item.querySelector(".hover-active-parameter").textContent).toBe("a: number");
+      assert.equal(signature.textContent, "add(a: number, b: number): number");
+      assert.equal(item.querySelector(".hover-active-parameter").textContent, "a: number");
       // The active parameter's documentation is rendered as markdown.
       const documentation = signature.nextElementSibling;
-      expect(documentation.classList).toContain("hover-after-pre");
-      expect(documentation.querySelector("strong").textContent).toBe("first");
+      assert.ok(documentation.classList.contains("hover-after-pre"));
+      assert.equal(documentation.querySelector("strong").textContent, "first");
       // The signature documentation is excluded by default.
-      expect(item.textContent).not.toContain("Adds two numbers.");
+      assert.ok(!item.textContent.includes("Adds two numbers."));
     });
 
     it("keeps an open overlay updating on retrigger characters", async () => {
@@ -2263,30 +2344,28 @@ describe("hover", () => {
       editor.setCursorBufferPosition([0, 3]);
       editor.insertText("(");
       await microtasks();
-      expect(provider.getSignature.calls.count()).toBe(1);
+      assert.equal(provider.getSignature.mock.callCount(), 1);
 
       editor.insertText("1,");
       await microtasks();
-      expect(provider.getSignature.calls.count()).toBe(2);
-      expect(provider.getSignature.calls.mostRecent().args[2]).toEqual({
+      assert.equal(provider.getSignature.mock.callCount(), 2);
+      assert.deepEqual(provider.getSignature.mock.calls.at(-1).arguments[2], {
         triggerKind: 2,
         triggerCharacter: ",",
         isRetrigger: true,
       });
-      expect(overlayDecorations(editor).length).toBe(1);
+      assert.equal(overlayDecorations(editor).length, 1);
 
       // A retrigger character with no open overlay does not query the provider.
       lumine.commands.dispatch(editorView, "hover:dismiss");
       editor.insertText(",");
       await microtasks();
-      expect(provider.getSignature.calls.count()).toBe(2);
-      expect(overlayDecorations(editor).length).toBe(0);
+      assert.equal(provider.getSignature.mock.callCount(), 2);
+      assert.equal(overlayDecorations(editor).length, 0);
     });
 
-    it("re-reads the trigger character getters on every keystroke", async () => {
-      const triggerCharacters = jasmine
-        .createSpy("triggerCharacters")
-        .and.callFake(() => new Set(["("]));
+    it("re-reads the trigger character getters on every keystroke", async (t) => {
+      const triggerCharacters = t.mock.fn(() => new Set(["("]));
       addSignatureProvider({ triggerCharacters });
       editor.setText("add");
       editor.setCursorBufferPosition([0, 3]);
@@ -2294,13 +2373,13 @@ describe("hover", () => {
 
       editor.insertText("x");
       await microtasks();
-      const readsAfterFirstKeystroke = triggerCharacters.calls.count();
-      expect(readsAfterFirstKeystroke).toBeGreaterThan(0);
+      const readsAfterFirstKeystroke = triggerCharacters.mock.callCount();
+      assert.ok(readsAfterFirstKeystroke > 0);
 
       editor.insertText("(");
       await microtasks();
-      expect(triggerCharacters.calls.count()).toBeGreaterThan(readsAfterFirstKeystroke);
-      expect(overlayDecorations(editor).length).toBe(1);
+      assert.ok(triggerCharacters.mock.callCount() > readsAfterFirstKeystroke);
+      assert.equal(overlayDecorations(editor).length, 1);
     });
 
     it("dismisses the overlay on escape and when the cursor leaves the row", async () => {
@@ -2310,20 +2389,20 @@ describe("hover", () => {
       editor.setCursorBufferPosition([0, 3]);
       editor.insertText("(");
       await microtasks();
-      expect(overlayDecorations(editor).length).toBe(1);
+      assert.equal(overlayDecorations(editor).length, 1);
 
       lumine.commands.dispatch(editorView, "hover:dismiss");
-      expect(overlayDecorations(editor).length).toBe(0);
+      assert.equal(overlayDecorations(editor).length, 0);
 
       editor.insertText("1");
       await microtasks();
       lumine.commands.dispatch(editorView, "hover:toggle-signature-help");
       await microtasks();
-      expect(overlayDecorations(editor).length).toBe(1);
+      assert.equal(overlayDecorations(editor).length, 1);
 
       editor.setCursorBufferPosition([1, 0]);
       await microtasks();
-      expect(overlayDecorations(editor).length).toBe(0);
+      assert.equal(overlayDecorations(editor).length, 0);
     });
 
     it("does not trigger while typing when the setting is disabled, but the command still works", async () => {
@@ -2333,17 +2412,17 @@ describe("hover", () => {
       editor.setCursorBufferPosition([0, 3]);
       editor.insertText("(");
       await microtasks();
-      expect(provider.getSignature).not.toHaveBeenCalled();
-      expect(overlayDecorations(editor).length).toBe(0);
+      assert.equal(provider.getSignature.mock.callCount(), 0);
+      assert.equal(overlayDecorations(editor).length, 0);
 
       lumine.commands.dispatch(editorView, "hover:toggle-signature-help");
       await microtasks();
-      expect(provider.getSignature).toHaveBeenCalled();
-      expect(provider.getSignature.calls.mostRecent().args[2]).toEqual({
+      assert.ok(provider.getSignature.mock.callCount() > 0);
+      assert.deepEqual(provider.getSignature.mock.calls.at(-1).arguments[2], {
         triggerKind: 1,
         isRetrigger: false,
       });
-      expect(overlayDecorations(editor).length).toBe(1);
+      assert.equal(overlayDecorations(editor).length, 1);
     });
   });
 });
