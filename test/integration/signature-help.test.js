@@ -44,6 +44,21 @@ it("reads only the signature trigger character from a source-backed bulk change"
   });
 });
 describe("signature help", () => {
+  it("does not treat selecting a closing character as typing through a pair", async (t) => {
+    editor.setText("add()");
+    editor.setCursorBufferPosition([0, 4]);
+    await microtasks();
+    const provider = addSignatureProvider({ triggerCharacters: () => new Set([")"]) });
+    const check = t.mock.method(mainModule.overlayManager, "checkSignatureTrigger");
+    editor.setSelectedBufferRange([
+      [0, 4],
+      [0, 5],
+    ]);
+    await microtasks();
+    assert.equal(check.mock.callCount(), 0);
+    assert.equal(provider.getSignature.mock.callCount(), 0);
+  });
+
   it("reads a skipped closing character once and reuses it as a signature trigger", async (t) => {
     editor.setText("add()");
     editor.setCursorBufferPosition([0, 5]);

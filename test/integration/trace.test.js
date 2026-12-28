@@ -14,6 +14,7 @@ let editor,
   addSignatureProvider,
   addRegisteredEditor,
   pixelFor,
+  movePointerTo,
   pointerHitTesting,
   dispose;
 beforeEach(async (t) => {
@@ -28,6 +29,7 @@ beforeEach(async (t) => {
     addSignatureProvider,
     addRegisteredEditor,
     pixelFor,
+    movePointerTo,
     pointerHitTesting,
     dispose,
   } = await openHover(t));
@@ -35,6 +37,145 @@ beforeEach(async (t) => {
 afterEach(() => dispose?.());
 
 describe("trace mode", () => {
+  function pointerEvent(origin, type, buttons, dx = 0) {
+    origin.target.dispatchEvent(
+      new MouseEvent(type, {
+        bubbles: true,
+        detail: 1,
+        button: 0,
+        buttons,
+        clientX: origin.clientX + dx,
+        clientY: origin.clientY,
+      }),
+    );
+  }
+
+  it("does not schedule unused cursor timers on every edit and movement", (t) => {
+    const timer = t.mock.method(mainModule.overlayManager.cursorMoveTimer, "schedule");
+    editor.setCursorBufferPosition([0, 1]);
+    editor.insertText("a");
+    assert.equal(timer.mock.callCount(), 0);
+    lumine.config.set("hover.showOnCursorMove", true);
+    editor.setCursorBufferPosition([0, 0]);
+    assert.equal(timer.mock.callCount(), 1);
+  });
+
+  it("only refreshes tracing over a held pointer after the button is released", async (t) => {
+    const pointer = pointerHitTesting();
+    const hover = t.mock.fn(async () => null);
+    addHoverProvider(hover);
+    const point = pixelFor([0, 1]);
+    const at = movePointerTo(point);
+    pointer.moveTo(point);
+    const manager = mainModule.overlayManager;
+    manager.setTrace(false);
+    pointerEvent(at, "mousedown", 1);
+    try {
+      manager.setTrace(true);
+      await microtasks();
+      assert.equal(hover.mock.callCount(), 0);
+    } finally {
+      pointerEvent(at, "mouseup", 0);
+    }
+    manager.setTrace(false);
+    manager.setTrace(true);
+    await microtasks();
+    assert.equal(hover.mock.callCount(), 1);
+  });
+
+  it("does not ask for documentation or measure the pointer during a selection drag", async (t) => {
+    timers.enable({ apis: ["setTimeout"] });
+    const hover = t.mock.fn(async () => ({ contents: { kind: "markdown", value: "symbol" } }));
+    addHoverProvider(hover);
+    const at = movePointerTo(pixelFor([0, 0]));
+    const manager = mainModule.overlayManager;
+    const record = t.mock.method(manager, "recordPointer");
+    const distance = Math.round(editor.getDefaultCharWidth() * 2);
+    pointerEvent(at, "mousedown", 1);
+    try {
+      for (let n = 1; n <= 24; n++) pointerEvent(at, "mousemove", 1, (distance * n) / 24);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.equal(hover.mock.callCount(), 0);
+      assert.equal(record.mock.callCount(), 0);
+    } finally {
+      pointerEvent(at, "mouseup", 0, distance);
+    }
+    // Chromium can send an extra zero-motion move at the release point.
+    pointerEvent(at, "mousemove", 0, distance);
+    pointerEvent(at, "mousemove", 0, distance);
+    timers.tick(showDelay);
+    await microtasks();
+    assert.equal(hover.mock.callCount(), 0);
+    assert.equal(record.mock.callCount(), 0);
+    assert.equal(overlayItem(editor), null);
+    movePointerTo(pixelFor([0, 1]));
+    timers.tick(showDelay);
+    await microtasks();
+    assert.equal(hover.mock.callCount(), 1);
+    assert.ok(overlayItem(editor).textContent.includes("symbol"));
+  });
+
+  it("cancels the delay on press before a stationary wheel selection", async (t) => {
+    timers.enable({ apis: ["setTimeout"] });
+    const hover = t.mock.fn(async () => null);
+    addHoverProvider(hover);
+    const at = movePointerTo(pixelFor([0, 1]));
+    pointerEvent(at, "mousedown", 1);
+    try {
+      timers.tick(showDelay);
+      await microtasks();
+      assert.equal(hover.mock.callCount(), 0);
+    } finally {
+      pointerEvent(at, "mouseup", 0);
+    }
+  });
+
+  it("aborts pending pointer documentation when a press takes over", async () => {
+    timers.enable({ apis: ["setTimeout"] });
+    const reply = Promise.withResolvers();
+    let signal;
+    addHoverProvider((_editor, _position, context) => {
+      signal = context.signal;
+      return reply.promise;
+    });
+    const at = movePointerTo(pixelFor([0, 1]));
+    timers.tick(showDelay);
+    await microtasks();
+    assert.equal(signal.aborted, false);
+    pointerEvent(at, "mousedown", 1);
+    pointerEvent(at, "mouseup", 0);
+    reply.resolve({ contents: { kind: "markdown", value: "old symbol" } });
+    await microtasks();
+    assert.equal(signal.aborted, true);
+    assert.equal(overlayItem(editor), null);
+  });
+
+  it("keeps cursor tracing quiet while the pointer is held and resumes on keyboard motion", async (t) => {
+    timers.enable({ apis: ["setTimeout"] });
+    lumine.config.set("hover.trace", false);
+    lumine.config.set("hover.showOnCursorMove", true);
+    const hover = t.mock.fn(async () => null);
+    addHoverProvider(hover);
+    const at = movePointerTo(pixelFor([0, 1]));
+    pointerEvent(at, "mousedown", 1);
+    try {
+      editor.setSelectedBufferRange([
+        [0, 0],
+        [0, 2],
+      ]);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.equal(hover.mock.callCount(), 0);
+    } finally {
+      pointerEvent(at, "mouseup", 0);
+    }
+    editor.setCursorBufferPosition([0, 1]);
+    timers.tick(showDelay);
+    await microtasks();
+    assert.equal(hover.mock.callCount(), 1);
+  });
+
   it("takes its initial state from config and resets the workspace override on activation", async () => {
     lumine.config.set("hover.trace", false);
     await lumine.packages.deactivatePackage("hover");

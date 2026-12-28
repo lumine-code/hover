@@ -187,6 +187,22 @@ describe("with the pointer", () => {
     assert.equal(overlayDecorations(editor).length, 1);
   });
 
+  it("keeps the tooltip when a drag selecting its text crosses into the editor", () => {
+    const overlay = overlayItem(editor);
+    overlay.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, buttons: 1 }));
+    const selection = selectTooltipContents();
+    const line = editorView.querySelector('.line[data-screen-row="0"]');
+    try {
+      line.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1 }));
+      timers.tick(Math.max(showDelay, hideDelay) * 2);
+      assert.equal(overlayItem(editor), overlay);
+      assert.equal(selection.isCollapsed, false);
+    } finally {
+      line.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      selection.removeAllRanges();
+    }
+  });
+
   it("keeps the tooltip while its text is selected", (t) => {
     const selection = selectTooltipContents();
     const read = t.mock.method(selection, "toString");
