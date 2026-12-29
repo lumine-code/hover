@@ -41,6 +41,25 @@ beforeEach(async (t) => {
 afterEach(() => dispose?.());
 
 describe("hover tooltips", () => {
+  it("keeps anchor movement on the arrow outside the documentation", async () => {
+    addHoverProvider(() => ({ contents: { kind: "markdown", value: "**Example**" } }));
+    await mainModule.overlayManager.showHoverOverlay(editor, editor.getCursorBufferPosition());
+    await frames();
+    const item = overlayItem(editor);
+    const wrapper = item.closest("lumine-overlay");
+    item.style.width = "240px";
+    item.style.maxWidth = "none";
+    wrapper.style.setProperty("--overlay-margin-left", "10px");
+    const content = item.querySelector("strong");
+    for (const offset of [60, 110]) {
+      wrapper.style.setProperty("--overlay-anchor-offset", offset + "px");
+      for (const arrow of ["::before", "::after"])
+        assert.equal(getComputedStyle(item, arrow).left, offset - 6 + "px");
+      for (const name of ["--overlay-anchor-offset", "--overlay-margin-left"])
+        assert.equal(getComputedStyle(content).getPropertyValue(name), "");
+    }
+  });
+
   it("displays and copies a formula-only context help answer", async (t) => {
     addHoverProvider(() => ({ contents: { kind: "markdown", value: "$$x^2$$" } }));
     await mainModule.overlayManager.showHoverOverlay(editor, editor.getCursorBufferPosition());

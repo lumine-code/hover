@@ -79,6 +79,9 @@ lumine-overlay[data-overlay-position="above"] {
    editor's own font and metrics; it is UI, and reads as UI. The content
    scrolls, not the box: the pointer is drawn outside it. */
 .hover-overlay-view {
+  /* Only the container's arrow follows the anchor, even over long documents. */
+  --overlay-anchor-offset: initial;
+  --overlay-margin-left: initial;
   overflow: auto;
   max-height: 300px;
   /* Its own scrolling has to round off with the box it scrolls inside, or
