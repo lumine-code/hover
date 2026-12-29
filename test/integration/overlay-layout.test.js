@@ -113,16 +113,16 @@ for (const type of ["hover", "signature-help"]) {
       }
     });
 
-    it("keeps its initial side while open and chooses again after reopening", async (t) => {
+    it("keeps its initial side while open and chooses again after reopening", async () => {
       lumine.commands.dispatch(editorView, "hover:dismiss");
       const component = editorView.getComponent();
-      let contentTop = 0;
-      t.mock.method(
-        component.refs.content,
-        "getBoundingClientRect",
-        () => new DOMRect(100, contentTop, 500, 500),
-      );
-      t.mock.method(component, "getWindowInnerHeight", () => 2000);
+      const workspace = lumine.workspace.getElement();
+      const previousHeight = workspace.style.height;
+      workspace.style.height = "100vh";
+      disposables.add(new Disposable(() => (workspace.style.height = previousHeight)));
+      const row = () => editorView.querySelector('.line[data-screen-row="0"]');
+      const sourceTop = row().getBoundingClientRect().top;
+      editorView.style.translate = `0 ${-sourceTop}px`;
 
       async function openOverlay() {
         lumine.commands.dispatch(
@@ -141,8 +141,8 @@ for (const type of ["hover", "signature-help"]) {
 
       // Moving the source down leaves enough room above. The current overlay
       // follows its source while keeping the side it initially selected.
-      contentTop = 700;
-      assert.ok(firstItem.offsetHeight < contentTop);
+      editorView.style.translate = `0 ${firstItem.offsetHeight + 32 - sourceTop}px`;
+      assert.ok(firstItem.offsetHeight < row().getBoundingClientRect().top);
       component.updateSync();
       await frames(3);
       assert.equal(overlayItem(editor), firstItem);
@@ -152,6 +152,25 @@ for (const type of ["hover", "signature-help"]) {
       const reopenedItem = await openOverlay();
       assert.notEqual(reopenedItem, firstItem);
       assert.equal(reopenedItem.closest("lumine-overlay").dataset.overlayPosition, "above");
+    });
+
+    it("follows the scroll range when documentation moves into a smaller nested viewport", async () => {
+      assert.equal(getComputedStyle(content).overscrollBehaviorY, "contain");
+      const scroller = document.createElement("div");
+      scroller.style.cssText = "height:24px;width:160px;overflow:auto";
+      const child = document.createElement("div");
+      child.style.height = "160px";
+      scroller.appendChild(child);
+      content.style.maxHeight = "none";
+      content.replaceChildren(scroller);
+      await frames(5);
+      assert.equal(getComputedStyle(content).overscrollBehaviorY, "auto");
+      assert.equal(getComputedStyle(scroller).overscrollBehaviorY, "contain");
+      child.style.height = "12px";
+      await frames(5);
+      assert.equal(getComputedStyle(scroller).overscrollBehaviorY, "auto");
+      wheel(60, 0, child);
+      assert.equal(editorWheel.mock.callCount(), 1);
     });
 
     it("keeps wheel events inside a vertically scrollable overlay, including at its boundaries", () => {

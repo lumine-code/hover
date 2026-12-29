@@ -2,7 +2,13 @@ const { describe, it, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const { Disposable } = require("lumine");
 const windowService = require("../../spec/helpers/window-service");
-const { packageRoot, overlayItem, microtasks, openHover } = require("./hover-fixture");
+const {
+  packageRoot,
+  overlayItem,
+  SIGNATURE_HELP,
+  microtasks,
+  openHover,
+} = require("./hover-fixture");
 
 let editor,
   editorView,
@@ -149,6 +155,157 @@ describe("trace mode", () => {
     await microtasks();
     assert.equal(signal.aborted, true);
     assert.equal(overlayItem(editor), null);
+  });
+
+  describe("pending requests under a stationary pointer", () => {
+    let inside;
+    beforeEach(() => {
+      editor.setSoftWrapped(false);
+      editor.setText("add " + "word ".repeat(120) + "\n" + "another line\n".repeat(40));
+      editorView.style.height = "100px";
+      editorView.getComponent().measureDimensions();
+      inside = pixelFor([0, 1]);
+      timers.enable({ apis: ["setTimeout"] });
+    });
+
+    function scrollDown() {
+      editorView.setScrollTop(editorView.getComponent().getLineHeight());
+      assert.ok(editorView.getScrollTop() > 0);
+    }
+
+    function scrollRight() {
+      editorView.setScrollLeft(editor.getDefaultCharWidth() * 8);
+      assert.ok(editorView.getScrollLeft() > 0);
+    }
+
+    it("keeps the tooltip being read when a different row's answer arrives late", async () => {
+      const reply = Promise.withResolvers();
+      let signal;
+      addHoverProvider((_editor, position, context) => {
+        signal = context.signal;
+        if (position.row === 0) return { contents: { kind: "plaintext", value: "first row" } };
+        return reply.promise;
+      });
+      lumine.config.set("hover.hideDelay", showDelay * 2);
+      movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      const item = overlayItem(editor);
+      assert.ok(item.textContent.includes("first row"));
+      movePointerTo(pixelFor([1, 2]));
+      timers.tick(showDelay);
+      await microtasks();
+      assert.equal(signal.aborted, false);
+      item.dispatchEvent(new MouseEvent("mouseenter"));
+      reply.resolve({ contents: { kind: "plaintext", value: "next row" } });
+      await microtasks();
+      assert.equal(overlayItem(editor), item);
+      assert.equal(signal.aborted, true);
+    });
+
+    it("cancels the delay for the row that moved away", async (t) => {
+      const help = t.mock.fn(async () => null);
+      addHoverProvider(help);
+      movePointerTo(inside);
+      scrollDown();
+      timers.tick(showDelay);
+      await microtasks();
+      assert.equal(help.mock.callCount(), 0);
+    });
+
+    it("abandons a provider answer for the previous row and accepts a fresh move", async () => {
+      const reply = Promise.withResolvers();
+      let signal;
+      addHoverProvider((_editor, position, context) => {
+        signal = context.signal;
+        if (position.row === 0) return reply.promise;
+        return { contents: { kind: "plaintext", value: "new row" } };
+      });
+      movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.equal(signal.aborted, false);
+      scrollDown();
+      reply.resolve({ contents: { kind: "plaintext", value: "old row" } });
+      await microtasks();
+      assert.equal(overlayItem(editor), null);
+      assert.equal(signal.aborted, true);
+
+      movePointerTo(pixelFor([1, 2]));
+      timers.tick(showDelay);
+      await microtasks();
+      assert.ok(overlayItem(editor).textContent.includes("new row"));
+    });
+
+    it("disposes documentation rendered after a horizontal scroll", async (t) => {
+      const reply = Promise.withResolvers();
+      const release = t.mock.fn();
+      let signal;
+      disposables.add(
+        mainModule.consumeContextHelp({
+          request: async () => ({ range: null }),
+          render: (_result, options) => {
+            signal = options.signal;
+            return reply.promise;
+          },
+        }),
+      );
+      movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.equal(signal.aborted, false);
+      scrollRight();
+      reply.resolve({ element: document.createElement("div"), dispose: release });
+      await microtasks();
+      assert.equal(release.mock.callCount(), 1);
+      assert.equal(signal.aborted, true);
+      assert.equal(overlayItem(editor), null);
+    });
+
+    it("keeps a pending row diagnostic when the gutter stays stationary", async () => {
+      const reply = Promise.withResolvers();
+      const provider = addHoverProvider(async () => null);
+      provider.getGutterHelp = () => reply.promise;
+      const gutter = editorView.querySelector(".gutter-container");
+      const rect = gutter.getBoundingClientRect();
+      gutter.dispatchEvent(
+        new MouseEvent("mousemove", {
+          bubbles: true,
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + inside.top,
+        }),
+      );
+      timers.tick(showDelay);
+      await microtasks();
+      scrollRight();
+      reply.resolve({ contents: { kind: "plaintext", value: "row issue" } });
+      await microtasks();
+      assert.ok(overlayItem(editor)?.textContent.includes("row issue"));
+    });
+
+    it("keeps a pending explicit hover at the cursor", async () => {
+      const reply = Promise.withResolvers();
+      addHoverProvider(() => reply.promise);
+      movePointerTo(inside);
+      lumine.commands.dispatch(editorView, "hover:toggle");
+      await microtasks();
+      scrollDown();
+      reply.resolve({ contents: { kind: "plaintext", value: "explicit docs" } });
+      await microtasks();
+      assert.ok(overlayItem(editor).textContent.includes("explicit docs"));
+    });
+
+    it("keeps pending signature help at the cursor", async () => {
+      const reply = Promise.withResolvers();
+      addSignatureProvider({ getSignature: () => reply.promise });
+      movePointerTo(inside);
+      lumine.commands.dispatch(editorView, "hover:toggle-signature-help");
+      await microtasks();
+      scrollDown();
+      reply.resolve(structuredClone(SIGNATURE_HELP));
+      await microtasks();
+      assert.ok(overlayItem(editor).querySelector(".hover-signature"));
+    });
   });
 
   it("keeps cursor tracing quiet while the pointer is held and resumes on keyboard motion", async (t) => {
