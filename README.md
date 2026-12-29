@@ -11,7 +11,7 @@ Hover information comes from the shared context-help registry provided by `docum
 - **Hover tooltips**: shows documentation for the symbol under the mouse pointer or the cursor.
 - **Every source at once**: stacks what each provider has to say about the position, most important first — a linter message above the documentation, not instead of it.
 - **Signature help**: displays the active function signature with the current parameter highlighted while typing arguments.
-- **Markdown rendering**: renders provider documentation as sanitized markdown with syntax-highlighted code blocks.
+- **Markdown rendering**: shows MathJax equations and syntax-highlighted code in sanitized Markdown documentation.
 - **Gutter hovers**: answers for a whole line when the pointer rests on the gutter, for sources such as linter messages.
 - **Documentation panel**: opens the current tooltip in Documentation View without asking its providers again.
 - **Trigger characters**: requests signature help when a provider trigger character is typed and keeps it updated on retrigger characters.

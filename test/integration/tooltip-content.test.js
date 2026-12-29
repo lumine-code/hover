@@ -20,6 +20,7 @@ let editor,
   addHoverProvider,
   pixelFor,
   movePointerTo,
+  selectTooltipContents,
   dispose;
 beforeEach(async (t) => {
   ({
@@ -33,12 +34,31 @@ beforeEach(async (t) => {
     addHoverProvider,
     pixelFor,
     movePointerTo,
+    selectTooltipContents,
     dispose,
   } = await openHover(t));
 });
 afterEach(() => dispose?.());
 
 describe("hover tooltips", () => {
+  it("displays and copies a formula-only context help answer", async (t) => {
+    addHoverProvider(() => ({ contents: { kind: "markdown", value: "$$x^2$$" } }));
+    await mainModule.overlayManager.showHoverOverlay(editor, editor.getCursorBufferPosition());
+    await frames();
+    const item = overlayItem(editor);
+    assert.ok(item.querySelector(".lumine-math-display svg path"));
+    assert.ok(item.getBoundingClientRect().width > 0);
+    const selection = selectTooltipContents();
+    try {
+      const copy = t.mock.method(lumine.clipboard, "write", () => {});
+      await lumine.commands.dispatch(editorView, "core:copy");
+      assert.equal(copy.mock.callCount(), 1);
+      assert.equal(copy.mock.calls[0].arguments[0].trim(), "$$x^2$$");
+    } finally {
+      selection.removeAllRanges();
+    }
+  });
+
   it("shows rendered markdown from the provider for hover:toggle, and toggles it away", async (t) => {
     const hover = t.mock.fn(async () => ({
       range: [

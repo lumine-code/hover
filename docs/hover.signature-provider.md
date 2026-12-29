@@ -44,11 +44,13 @@ type SignatureContext = {
   triggerCharacter?: string;
 };
 
+type Documentation = string | { kind: "plaintext" | "markdown"; value: string };
+
 type SignatureHelp = {
   signatures: Array<{
     label: string;
-    documentation?: string | { kind: string; value: string };
-    parameters?: Array<{ label: string | [number, number]; documentation?: string }>;
+    documentation?: Documentation;
+    parameters?: Array<{ label: string | [number, number]; documentation?: Documentation }>;
   }>;
   activeSignature?: number;
   activeParameter?: number;
@@ -93,6 +95,8 @@ A result with an empty `signatures` array is treated as declining and dismisses 
 `activeParameter` is what highlights the argument being typed; without it the popup shows the signature but nothing moves as the user types commas.
 
 Parameter documentation is rendered when supplied. The `hover.includeSignatureDocumentation` setting controls whether the whole signature's documentation is also shown.
+
+Documentation strings and Markdown content support inline TeX such as `$x^2$`, standalone `$$` blocks and fenced `math` blocks. Lumine renders these locally with MathJax. Signature labels, code samples and documentation marked `plaintext` stay literal.
 
 The signature popup and the hover overlay share one slot: showing a signature replaces a visible hover, and vice versa.
 

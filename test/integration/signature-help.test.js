@@ -44,6 +44,61 @@ it("reads only the signature trigger character from a source-backed bulk change"
   });
 });
 describe("signature help", () => {
+  it("typesets Markdown summaries and preserves plain parameters, code and literal signature labels", async () => {
+    lumine.config.set("hover.includeSignatureDocumentation", true);
+    addSignatureProvider({
+      getSignature: () => ({
+        signatures: [
+          {
+            label: "square($x$)",
+            parameters: [
+              { label: "$x$", documentation: { kind: "plaintext", value: "$x$ is **literal**" } },
+            ],
+            documentation: { kind: "markdown", value: "Extra `$x$` and $x^2$. <b>raw</b>" },
+          },
+        ],
+        activeParameter: 0,
+      }),
+    });
+    await mainModule.overlayManager.toggleSignatureHelp(editor);
+    const item = overlayDecorations(editor)[0].getProperties().item;
+    assert.equal(item.querySelector(".hover-signature").textContent, "square($x$)");
+    assert.equal(item.querySelector(".hover-active-parameter").textContent, "$x$");
+    assert.equal(item.querySelector("p").textContent, "$x$ is **literal**");
+    assert.ok(item.querySelector("hr"));
+    assert.equal(item.querySelector("p code").textContent, "$x$");
+    assert.equal(item.querySelectorAll(".lumine-math").length, 1);
+    assert.ok(item.querySelector(".lumine-math-inline svg path"));
+    assert.ok(item.textContent.includes("<b>raw</b>"));
+    assert.equal(item.querySelector("b, [data-mjx-error]"), null);
+  });
+
+  it("cancels a superseded signature conversion and ignores a late result", async (t) => {
+    const pending = Promise.withResolvers();
+    const render = t.mock.method(lumine.tools.markdown, "renderAsync", () => pending.promise);
+    const highlight = t.mock.method(lumine.tools.markdown, "applySyntaxHighlighting");
+    let documentation = { kind: "markdown", value: "$x^2$" };
+    addSignatureProvider({
+      getSignature: () => ({ signatures: [{ label: "square(x)", documentation }] }),
+    });
+    const manager = mainModule.overlayManager;
+    const first = manager.toggleSignatureHelp(editor);
+    await microtasks();
+    assert.equal(render.mock.callCount(), 1);
+    const { signal } = render.mock.calls[0].arguments[1];
+    assert.equal(signal.aborted, false);
+    documentation = { kind: "markdown", value: "New **answer**" };
+    await manager.toggleSignatureHelp(editor);
+    assert.equal(signal.aborted, true);
+    pending.resolve("<pre><code>obsolete</code></pre>");
+    await first;
+    assert.equal(highlight.mock.callCount(), 0);
+    assert.equal(render.mock.callCount(), 1);
+    const item = overlayDecorations(editor)[0].getProperties().item;
+    assert.equal(item.querySelector("strong").textContent, "answer");
+    assert.ok(!item.textContent.includes("obsolete"));
+  });
+
   it("does not treat selecting a closing character as typing through a pair", async (t) => {
     editor.setText("add()");
     editor.setCursorBufferPosition([0, 4]);
