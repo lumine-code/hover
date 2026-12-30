@@ -6,6 +6,7 @@ const {
   packageRoot,
   overlayItem,
   SIGNATURE_HELP,
+  frames,
   microtasks,
   openHover,
 } = require("./hover-fixture");
@@ -199,13 +200,93 @@ describe("trace mode", () => {
       const item = overlayItem(editor);
       assert.ok(item);
       const timer = t.mock.method(mainModule.overlayManager.mouseMoveTimer, "schedule");
-      pointerEvent(at, "mousemove", 0, 1);
+      read.mock.resetCalls();
+      for (let i = 0; i < 80; i++) pointerEvent(at, "mousemove", 0, i % 4);
+      assert.equal(read.mock.callCount(), 1);
+      await frames(1);
       pointerEvent(at, "mousemove", 0, 2);
+      assert.equal(read.mock.callCount(), 2);
       timers.tick(showDelay);
       await microtasks();
       assert.equal(timer.mock.callCount(), 0);
       assert.equal(help.mock.callCount(), 1);
       assert.ok(overlayItem(editor) === item, "The same symbol keeps its tooltip");
+
+      // Changing the viewport between events must invalidate the origin
+      // even when a frame hasn't run and the source node is still mounted.
+      scrollRight();
+      assert.ok(at.target.isConnected);
+      pointerEvent(at, "mousemove", 0, 3);
+      assert.equal(read.mock.callCount(), 3);
+      assert.equal(timer.mock.callCount(), 1);
+    });
+
+    it("uses the last pointer in a burst for the hide deadline and the next lookup", async () => {
+      lumine.config.set("hover.hideDelay", showDelay / 2);
+      addHoverProvider((_editor, position) => {
+        const first = position.column < 4;
+        return {
+          range: first
+            ? [
+                [0, 0],
+                [0, 3],
+              ]
+            : [
+                [0, 4],
+                [0, 8],
+              ],
+          contents: { kind: "plaintext", value: first ? "first" : "second" },
+        };
+      });
+      const at = movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      const item = overlayItem(editor);
+      assert.ok(item);
+      const distance = Math.round(editor.getDefaultCharWidth() * 5);
+      for (const dx of [0, distance, 2]) pointerEvent(at, "mousemove", 0, dx);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.ok(overlayItem(editor) === item, "Returning cancels both deadlines");
+      pointerEvent(at, "mousemove", 0, distance);
+      timers.tick(showDelay / 2);
+      assert.equal(overlayItem(editor), null);
+      timers.tick(showDelay / 2);
+      await microtasks();
+      assert.ok(overlayItem(editor).textContent.includes("second"));
+    });
+
+    it("switches between a gutter diagnostic and source help at the same range", async () => {
+      lumine.config.set("hover.hideDelay", showDelay * 2);
+      const range = [
+        [0, 0],
+        [0, 3],
+      ];
+      const provider = addHoverProvider(() => ({
+        range,
+        contents: { kind: "plaintext", value: "symbol" },
+      }));
+      provider.getGutterHelp = () => ({ range, contents: { kind: "plaintext", value: "problem" } });
+      const gutter = editorView.querySelector(".gutter-container");
+      const rect = gutter.getBoundingClientRect();
+      const at = movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.ok(overlayItem(editor).textContent.includes("symbol"));
+      gutter.dispatchEvent(
+        new MouseEvent("mousemove", {
+          bubbles: true,
+          clientX: rect.left + rect.width / 2,
+          clientY: at.clientY,
+        }),
+      );
+      timers.tick(showDelay);
+      await microtasks();
+      assert.ok(overlayItem(editor).textContent.includes("problem"));
+      movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.ok(overlayItem(editor).textContent.includes("symbol"));
     });
 
     it("aborts the old lookup on movement and ignores a late reply", async () => {

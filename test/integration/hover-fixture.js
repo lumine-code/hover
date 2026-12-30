@@ -16,9 +16,8 @@ async function microtasks(count = 40) {
   for (let i = 0; i < count; i++) await Promise.resolve();
 }
 
-// The overlay reaches the DOM on the editor's next render, and is shown once
-// it has been measured and placed. Both take a frame, and the spec clock does
-// not drive frames.
+// Wait for the editor render and any subsequent resize notifications.
+// The spec clock does not drive animation frames.
 async function frames(count = 2) {
   for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame);
 }

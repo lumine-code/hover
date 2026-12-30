@@ -353,8 +353,7 @@ it("asks about the row when the pointer rests on the gutter", async (t) => {
   assert.equal(hoverGutter.mock.calls.at(-1).arguments[1], 1);
   assert.equal(overlayDecorations(editor).length, 1);
 
-  // An answer without a range stands for the whole row, so the highlight
-  // covers the line and the pointer can travel along it.
+  // A gutter answer without a range highlights the whole row.
   const highlight = editor
     .getHighlightDecorations()
     .find((d) => d.getProperties().class === "hover-highlight-region");

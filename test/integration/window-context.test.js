@@ -178,79 +178,107 @@ describe("shared hover tracing and window-local presentations", () => {
     assert.equal(main.getManager(extra).trace, true);
   });
 
-  it("coalesces hover measurement and waits for the latest placement before revealing", async (t) => {
+  it("places the first visible frame and resizes against both window edges", async () => {
     const editor = await lumine.workspace.open();
-    editor.setText("hover");
+    const workspace = lumine.workspace.getElement();
+    const previous = workspace.style.cssText;
+    workspace.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh";
+    const view = editor.getElement();
+    const component = view.getComponent();
     const manager = main.overlayManager;
-    const { domWindow } = manager;
-    const frames = [];
-    const request = t.mock.method(domWindow, "requestAnimationFrame", (callback) =>
-      frames.push(callback),
-    );
-    let align;
-    const observer = { observe: t.mock.fn(), disconnect: t.mock.fn() };
-    t.mock.method(domWindow, "ResizeObserver", function (callback) {
-      align = callback;
-      return observer;
-    });
-    const reflow = t.mock.method(editor.getElement().getComponent(), "scheduleUpdate", () => {});
-    const element = manager.document.createElement("div");
-    let width = 80;
-    Object.defineProperty(element, "offsetWidth", { get: () => width });
-    manager.mountOverlay(editor, null, [0, 0], element, { type: "hover", highlight: false });
-
+    const frame = () => new Promise(requestAnimationFrame);
     try {
-      assert.deepEqual(globalThis.callArgs(observer.observe), [[element]]);
-      align();
-      width = 120;
-      align();
-      assert.equal(request.mock.callCount(), 1);
-      frames[0](1);
-
-      width = 160;
-      align();
-      assert.equal(request.mock.callCount(), 2);
-      frames[1](2);
-      assert.equal(element.style.visibility, "hidden");
-      // Animated provider content can keep changing width every frame.
-      // Repositioning it must not keep the controls hidden indefinitely.
-      width = 180;
-      align();
-      assert.equal(request.mock.callCount(), 3);
-      frames[2](3);
-      assert.equal(element.style.visibility, "");
-
-      reflow.mock.resetCalls();
-      width = 200;
-      align();
-      assert.equal(reflow.mock.callCount(), 1);
-      assert.equal(request.mock.callCount(), 3);
+      editor.setSoftWrapped(false);
+      editor.setText("x".repeat(300));
+      await frame();
+      const character = editor.getDefaultCharWidth();
+      const middle = Math.floor(view.getWidth() / (2 * character));
+      assert.ok(middle > 10, "The fixture must have room for the tooltip");
+      for (const column of [middle, 0, middle * 2 - 5]) {
+        editor.setCursorBufferPosition([0, column]);
+        component.updateSync();
+        const point = editor.getCursorScreenPosition();
+        const anchor =
+          view.querySelector(".lines").getBoundingClientRect().left +
+          component.pixelPositionForScreenPosition(point).left;
+        const element = document.createElement("div");
+        element.className = "hover-overlay-view-container";
+        element.textContent = "Documentation";
+        element.style.width = "240px";
+        manager.mountOverlay(editor, null, [0, column], element, {
+          type: "hover",
+          highlight: false,
+        });
+        component.updateSync();
+        const wrapper = element.closest("lumine-overlay");
+        const checkPlacement = () => {
+          assert.equal(getComputedStyle(element).visibility, "visible");
+          const box = element.getBoundingClientRect();
+          assert.ok(box.width > 0 && box.height > 0);
+          const margin = Math.round(character / 2 - box.width / 4);
+          const left = Math.max(0, Math.min(innerWidth - box.width, anchor + margin));
+          assert.ok(Math.abs(box.left - left) <= 1, `Expected left ${left}, got ${box.left}`);
+          const offset = parseFloat(wrapper.style.getPropertyValue("--overlay-anchor-offset"));
+          assert.ok(
+            Math.abs(box.left + offset - anchor) <= 1,
+            `Arrow at ${box.left} + ${offset}, source at ${anchor} for width ${box.width}`,
+          );
+          return [box.left, box.top, box.width, box.height];
+        };
+        const first = checkPlacement();
+        await frame();
+        assert.deepEqual(checkPlacement(), first);
+        if (column === middle) {
+          const box = element.getBoundingClientRect();
+          const y = box.top + box.height / 2;
+          assert.ok(element.contains(document.elementFromPoint(box.left + 5, y)));
+          assert.ok(
+            !wrapper.contains(document.elementFromPoint(box.right + 5, y)),
+            "The shifted panel must not intercept clicks beyond its right edge",
+          );
+        }
+        for (const width of [321, 180, 407]) {
+          // A frame callback can run before Chromium delivers this resize.
+          // Sample after Core has placed the overlay, still before paint.
+          const resized = new Promise((resolve) => {
+            const observer = new ResizeObserver(() => {
+              observer.disconnect();
+              resolve();
+            });
+            observer.observe(wrapper);
+          });
+          element.style.width = width + "px";
+          // The margin must follow the new size during layout, before any observer runs.
+          assert.equal(
+            parseFloat(getComputedStyle(element).marginLeft),
+            Math.round(character / 2 - element.getBoundingClientRect().width / 4),
+          );
+          await resized;
+          checkPlacement();
+          await frame();
+        }
+        manager.unmountOverlay();
+        component.updateSync();
+      }
     } finally {
       manager.unmountOverlay();
+      workspace.style.cssText = previous;
     }
-    assert.equal(observer.disconnect.mock.callCount(), 1);
   });
 
-  it("cancels unrevealed hover frames before its source pane is attached", async (t) => {
+  it("retires the detached window's hover when its source pane returns", async () => {
     const editor = await lumine.workspace.open();
     editor.setText("hover");
     const extra = await lumine.workspace.detachItem(editor);
     const manager = main.getManager(extra);
-    const frames = [];
-    t.mock.method(extra.getDOMWindow(), "requestAnimationFrame", (callback) =>
-      frames.push(callback),
-    );
-    const cancel = t.mock.method(extra.getDOMWindow(), "cancelAnimationFrame", () => {});
     const element = extra.getDocument().createElement("div");
+    element.className = "hover-overlay-view-container";
     element.textContent = "Pending hover";
     manager.mountOverlay(editor, null, [0, 0], element, { type: "hover", highlight: false });
-    assert.ok(frames.length > 0);
     await lumine.workspace.attachWindow(extra);
-    assert.ok(cancel.mock.callCount() > 0);
     assert.equal(manager.overlayElement, null);
-    const count = frames.length;
-    for (const callback of frames.slice()) callback();
-    assert.equal(frames.length, count);
-    assert.equal(element.style.visibility, "hidden");
+    await new Promise(requestAnimationFrame);
+    assert.ok(!element.isConnected, "A retired tooltip must not reappear in the original window");
+    assert.equal(editor.getElement().classList.contains("hover-active"), false);
   });
 });
