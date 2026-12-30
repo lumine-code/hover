@@ -50,6 +50,185 @@ it("reads only the signature trigger character from a source-backed bulk change"
   });
 });
 describe("signature help", () => {
+  it("publishes new parameter documentation in the same panel and retires its code editors", async (t) => {
+    const signature = {
+      label: "add(first, second)",
+      parameters: [
+        {
+          label: "first",
+          documentation: "```text\nfirst()\n```\n\n" + "**Example**\n\n".repeat(30),
+        },
+        { label: "second", documentation: "**Second** argument.\n\n".repeat(30) },
+      ],
+    };
+    addSignatureProvider({ getSignature: () => ({ signatures: [signature] }) });
+    editor.setCursorBufferPosition([0, 3]);
+    editor.insertText("(");
+    await microtasks();
+    await frames(3);
+    const panel = overlayItem(editor);
+    const view = panel.querySelector(".hover-overlay-view");
+    const embedded = view.querySelector("lumine-text-editor").getModel();
+    const wrapper = panel.closest("lumine-overlay");
+    const side = wrapper.dataset.overlayPosition;
+    const decoration = overlayDecorations(editor)[0];
+    view.scrollTop = 42;
+    assert.ok(view.scrollTop > 0);
+    const decorate = t.mock.method(editor, "decorateMarker");
+    signature.activeParameter = 1;
+    editor.insertText("1,");
+    await microtasks();
+    assert.ok(overlayItem(editor) === panel && panel.isConnected, "Keep the panel mounted");
+    assert.ok(overlayDecorations(editor)[0] === decoration, "Keep the same decoration");
+    assert.ok(embedded.isDestroyed(), "Release the previous code block");
+    assert.equal(view.querySelector(".hover-active-parameter").textContent, "second");
+    assert.equal(view.querySelector(".hover-after-pre strong").textContent, "Second");
+    await frames(2);
+    assert.ok(
+      panel.parentElement === wrapper && view.isConnected,
+      "Keep the wrapper and scrollport",
+    );
+    assert.equal(wrapper.dataset.overlayPosition, side);
+    assert.equal(view.scrollTop, 0);
+    assert.ok(decoration.getMarker().getStartBufferPosition().isEqual([0, 6]));
+    assert.equal(decorate.mock.callCount(), 0);
+
+    // Reusing the Markdown must still create a fresh code editor.
+    const render = t.mock.method(lumine.tools.markdown, "render");
+    signature.activeParameter = 0;
+    editor.insertText("2,");
+    await microtasks();
+    const fresh = view.querySelector("lumine-text-editor").getModel();
+    assert.ok(fresh !== embedded && !fresh.isDestroyed(), "Use a live code editor");
+    assert.equal(render.mock.callCount(), 0);
+    lumine.commands.dispatch(editorView, "hover:dismiss");
+    assert.ok(fresh.isDestroyed());
+  });
+
+  it("bounds Markdown reuse to recent small entries in the current popup", async (t) => {
+    const render = t.mock.method(lumine.tools.markdown, "render");
+    const signature = { label: "call(value)" };
+    const provider = addSignatureProvider({ getSignature: () => ({ signatures: [signature] }) });
+    const manager = mainModule.overlayManager;
+    async function show(value) {
+      signature.documentation = value;
+      await manager.showSignatureHelp(provider, editor, [0, 0], {});
+    }
+    for (const text of ["A", "B", "C", "D", "A"]) await show(text);
+    assert.equal(render.mock.callCount(), 4);
+    await show("E");
+    await show("A");
+    assert.equal(render.mock.callCount(), 6);
+    const large = "large ".repeat(3000);
+    await show(large);
+    await show("A");
+    await show(large);
+    assert.equal(render.mock.callCount(), 8);
+    manager.unmountOverlay();
+    await show("A");
+    assert.equal(render.mock.callCount(), 9);
+  });
+
+  it("releases a partially constructed code editor if highlighting fails", async (t) => {
+    const failure = new Error("highlighting failed");
+    const log = t.mock.method(console, "error", () => {});
+    let embedded;
+    t.mock.method(lumine.tools.markdown, "applySyntaxHighlighting", async (fragment) => {
+      embedded = lumine.workspace.buildTextEditor({ readOnly: true });
+      fragment.appendChild(embedded.getElement());
+      throw failure;
+    });
+    addSignatureProvider({
+      getSignature: () => ({
+        signatures: [{ label: "fn()", documentation: "```text\nsample\n```" }],
+      }),
+    });
+    await mainModule.overlayManager.toggleSignatureHelp(editor);
+    assert.ok(embedded.isDestroyed());
+    assert.equal(overlayItem(editor), null);
+    assert.ok(log.mock.calls.some((call) => call.arguments[0] === failure));
+  });
+
+  it("keeps the previous label and prose together until a replacement is ready", async (t) => {
+    const pending = Promise.withResolvers();
+    const render = t.mock.method(lumine.tools.markdown, "renderAsync", () => pending.promise);
+    const signature = {
+      label: "fn(a, b, c)",
+      parameters: [
+        { label: "a", documentation: "**first**" },
+        { label: "b", documentation: "$x$" },
+        { label: "c", documentation: "**third**" },
+      ],
+    };
+    addSignatureProvider({ getSignature: () => ({ signatures: [signature] }) });
+    editor.insertText("(");
+    await microtasks();
+    const item = overlayItem(editor);
+    const snapshot = () => [
+      item.querySelector(".hover-active-parameter").textContent,
+      item.querySelector("strong").textContent,
+    ];
+    signature.activeParameter = 1;
+    editor.insertText(",");
+    await microtasks();
+    assert.equal(render.mock.callCount(), 1);
+    assert.deepEqual(snapshot(), ["a", "first"]);
+    signature.activeParameter = 2;
+    editor.insertText(",");
+    await microtasks();
+    assert.deepEqual(snapshot(), ["c", "third"]);
+    pending.resolve("<p>late</p>");
+    await microtasks();
+    assert.ok(overlayItem(editor) === item, "The late result must not replace the panel");
+    assert.deepEqual(snapshot(), ["c", "third"]);
+  });
+
+  for (const reason of ["wheel", "dismiss", "provider removal", "tab switch"]) {
+    it(`stops waiting for an unresponsive provider on ${reason}`, async () => {
+      const reply = Promise.withResolvers();
+      const lease = mainModule.consumeHoverSignature({ getSignature: () => reply.promise });
+      let done = false;
+      try {
+        const request = mainModule.overlayManager.toggleSignatureHelp(editor).then(() => {
+          done = true;
+        });
+        await microtasks();
+        assert.equal(done, false);
+        if (reason === "wheel")
+          editorView.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1 }));
+        else if (reason === "dismiss") lumine.commands.dispatch(editorView, "hover:dismiss");
+        else if (reason === "tab switch") await lumine.workspace.open();
+        else lease.dispose();
+        await microtasks();
+        assert.ok(done, "The command should finish without waiting for the server");
+        reply.resolve({ signatures: [{ label: "obsolete()" }] });
+        await request;
+        await microtasks();
+        assert.equal(overlayItem(editor), null);
+      } finally {
+        lease.dispose();
+        reply.resolve(null);
+      }
+    });
+  }
+
+  it("keeps the signature until the same provider's last registration leaves", async () => {
+    const provider = { getSignature: () => ({ signatures: [{ label: "active()" }] }) };
+    const first = mainModule.consumeHoverSignature(provider);
+    const second = mainModule.consumeHoverSignature(provider);
+    try {
+      await mainModule.overlayManager.toggleSignatureHelp(editor);
+      const item = overlayItem(editor);
+      assert.ok(item);
+      first.dispose();
+      assert.ok(overlayItem(editor) === item, "One registration is still active");
+      second.dispose();
+      assert.equal(overlayItem(editor), null);
+    } finally {
+      first.dispose();
+      second.dispose();
+    }
+  });
   it("keeps the mounted documentation when only the active parameter changes", async (t) => {
     const signature = {
       label: "add(first, second)",

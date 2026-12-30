@@ -33,6 +33,21 @@ beforeEach(async (t) => {
 afterEach(() => dispose?.());
 
 describe("registered embedded editors", () => {
+  it("drops a pending command at the previous cursor in an unfocused fragment", async () => {
+    const fragment = addRegisteredEditor();
+    assert.ok(
+      mainModule.overlayManager.editor !== fragment.editor,
+      "Keep the workspace editor focused",
+    );
+    const reply = Promise.withResolvers();
+    addSignatureProvider({ getSignature: () => reply.promise });
+    const pending = mainModule.provideHover().toggleSignatureHelp(fragment.editor);
+    fragment.editor.setCursorBufferPosition([0, 2]);
+    reply.resolve({ signatures: [{ label: "obsolete()" }] });
+    await pending;
+    assert.equal(overlayItem(fragment.editor), null);
+  });
+
   it("moves signature help from another editor to the fragment supplied by the service", async () => {
     const fragment = addRegisteredEditor();
     const provider = addSignatureProvider();

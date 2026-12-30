@@ -588,6 +588,43 @@ describe("trace mode", () => {
       await microtasks();
       assert.ok(overlayItem(editor).querySelector(".hover-signature"));
     });
+
+    it("does not let earlier pointer and cursor timers interrupt an explicit signature", async (t) => {
+      lumine.config.set("hover.showOnCursorMove", true);
+      const help = t.mock.fn(() => ({ contents: { kind: "plaintext", value: "automatic" } }));
+      addHoverProvider(help);
+      const reply = Promise.withResolvers();
+      addSignatureProvider({ getSignature: () => reply.promise });
+      editor.setCursorBufferPosition([0, 2]);
+      const at = movePointerTo(inside);
+      const pending = mainModule.provideHover().toggleSignatureHelp(editor);
+      pointerEvent(at, "mousemove", 0);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.equal(help.mock.callCount(), 0);
+      reply.resolve(structuredClone(SIGNATURE_HELP));
+      await pending;
+      assert.ok(overlayItem(editor).querySelector(".hover-signature"));
+      movePointerTo(pixelFor([0, 6]));
+      timers.tick(showDelay);
+      await microtasks();
+      assert.equal(help.mock.callCount(), 1);
+      assert.ok(overlayItem(editor).textContent.includes("automatic"));
+    });
+
+    it("does not reopen an explicit hover from an earlier rest timer", async (t) => {
+      const help = t.mock.fn(() => ({ contents: { kind: "plaintext", value: "manual" } }));
+      addHoverProvider(help);
+      movePointerTo(inside);
+      const service = mainModule.provideHover();
+      await service.toggle(editor);
+      assert.ok(overlayItem(editor));
+      await service.toggle(editor);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.equal(help.mock.callCount(), 1);
+      assert.equal(overlayItem(editor), null);
+    });
   });
 
   it("keeps cursor tracing quiet while the pointer is held and resumes on keyboard motion", async (t) => {

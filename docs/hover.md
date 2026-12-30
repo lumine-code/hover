@@ -56,6 +56,8 @@ module.exports = {
 
 A destroyed editor, the None grammar, or an editor without an owning presentation is ignored. The available documentation and signature providers determine whether an overlay opens.
 
+Both operations cancel earlier mouse and cursor delays in the target window. Calling `toggle` over a visible signature requests documentation at the caret. Calling it again while that documentation covers the caret dismisses the tooltip.
+
 ## Teardown
 
 Release the service reference when its consumer edge is disposed. An instance from an earlier Hover activation ignores further calls.

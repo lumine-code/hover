@@ -111,7 +111,7 @@ describe("Signature help across external reloads", () => {
 
     assert.equal(getSignature.mock.callCount(), 1);
     assert.equal(overlays().length, 0);
-    assert.equal(main.overlayManager.requestController, null);
+    assert.equal(main.overlayManager.request, null);
   });
 
   it("dismisses visible signature help when the source reloads", async () => {
@@ -147,7 +147,7 @@ describe("Signature help across external reloads", () => {
 
     assert.equal(getSignature.mock.callCount(), 1);
     assert.equal(overlays().length, 0);
-    assert.equal(main.overlayManager.requestController, null);
+    assert.equal(main.overlayManager.request, null);
   });
 
   it("dismisses visible signature help on a forced reload without text changes", async () => {

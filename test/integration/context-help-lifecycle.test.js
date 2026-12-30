@@ -40,6 +40,80 @@ it("clears signatures for None and stops both signature and hover provider reque
   assert.equal(help.mock.callCount(), 0);
 });
 describe("shared context help lifecycle", () => {
+  it("switches directly from the signature to documentation at the same caret", async () => {
+    addSignatureProvider();
+    addHoverProvider(() => ({ contents: { kind: "plaintext", value: "documentation" } }));
+    const service = mainModule.provideHover();
+    await service.toggleSignatureHelp(editor);
+    assert.ok(overlayItem(editor).querySelector(".hover-signature"));
+    await service.toggle(editor);
+    assert.ok(overlayItem(editor)?.textContent.includes("documentation"));
+    assert.equal(overlayDecorations(editor).length, 1);
+  });
+
+  it("preserves a newer command issued while aborting the previous request", async () => {
+    const manager = mainModule.overlayManager;
+    let newest;
+    const calls = [];
+    addHoverProvider((_editor, position, { signal }) => {
+      calls.push(position.column);
+      if (position.column === 0) {
+        return new Promise((resolve) => {
+          signal.addEventListener(
+            "abort",
+            () => {
+              newest = manager.showHoverOverlay(editor, new Point(0, 2));
+              resolve(null);
+            },
+            { once: true },
+          );
+        });
+      }
+      return { contents: { kind: "plaintext", value: "column " + position.column } };
+    });
+    const oldest = manager.showHoverOverlay(editor, new Point(0, 0));
+    await microtasks();
+    const middle = manager.showHoverOverlay(editor, new Point(0, 1));
+    await Promise.all([oldest, middle, newest]);
+    assert.deepEqual(calls, [0, 2]);
+    assert.ok(overlayItem(editor)?.textContent.includes("column 2"));
+  });
+
+  it("retires pending and visible documentation when an inactive split is edited", async (t) => {
+    const other = await lumine.workspace.open(undefined, { split: "right", activatePane: false });
+    other.setText("symbol");
+    editorView.focus();
+    assert.ok(mainModule.overlayManager.editor !== other, "Source must be unfocused");
+    const reply = Promise.withResolvers();
+    const dispose = t.mock.fn();
+    let signal;
+    let pending = true;
+    disposables.add(
+      mainModule.consumeContextHelp({
+        request: async () => ({ range: null }),
+        render(_result, options) {
+          signal = options.signal;
+          if (pending) return reply.promise;
+          return { element: document.createElement("div"), dispose };
+        },
+      }),
+    );
+    const service = mainModule.provideHover();
+    const request = service.toggle(other);
+    await microtasks();
+    other.insertText("a");
+    assert.ok(signal.aborted);
+    reply.resolve({ element: document.createElement("div"), dispose });
+    await request;
+    assert.equal(dispose.mock.callCount(), 1);
+    assert.equal(overlayItem(other), null);
+    pending = false;
+    await service.toggle(other);
+    assert.ok(overlayItem(other));
+    other.insertText("b");
+    assert.equal(overlayItem(other), null);
+    assert.equal(dispose.mock.callCount(), 2);
+  });
   for (const [serviceName, property, setter] of [
     ["context-help.registry", "contextHelp", "setContextHelp"],
     ["context-help.panel", "contextHelpPanel", "setContextHelpPanel"],

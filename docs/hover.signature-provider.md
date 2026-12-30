@@ -36,6 +36,8 @@ type SignatureProvider = {
   ): Promise<SignatureHelp | null> | SignatureHelp | null;
   grammarScopes?: string[] | Set<string>;
   priority?: number;
+  triggerCharacters?: Set<string>;
+  retriggerCharacters?: Set<string>;
 };
 
 type SignatureContext = {
@@ -49,6 +51,7 @@ type Documentation = string | { kind: "plaintext" | "markdown"; value: string };
 type SignatureHelp = {
   signatures: Array<{
     label: string;
+    activeParameter?: number;
     documentation?: Documentation;
     parameters?: Array<{ label: string | [number, number]; documentation?: Documentation }>;
   }>;
@@ -62,6 +65,8 @@ type SignatureHelp = {
 | `getSignature(editor, position, context)` | Required. Return the signature help, or `null` to decline. |
 | `grammarScopes`                           | Scope names you serve. Omitting it means every grammar.    |
 | `priority`                                | Higher is asked first. Defaults to `0`.                    |
+| `triggerCharacters`                       | Characters that open or refresh signature help.            |
+| `retriggerCharacters`                     | Additional characters that refresh an open signature.      |
 
 `context.triggerKind` follows the LSP values, and `isRetrigger` is `true` when the popup is already open and being refreshed — typically as the user moves between arguments.
 
@@ -92,19 +97,21 @@ Unlike hover, **only the highest-priority matching provider is asked** — there
 
 A result with an empty `signatures` array is treated as declining and dismisses any open popup.
 
-`activeParameter` is what highlights the argument being typed; without it the popup shows the signature but nothing moves as the user types commas.
+The selected signature's `activeParameter` takes precedence over the top-level `activeParameter`. Both use zero-based indices. If neither is supplied, Hover selects the first parameter.
 
 Parameter documentation is rendered when supplied. The `hover.includeSignatureDocumentation` setting controls whether the whole signature's documentation is also shown.
 
 Documentation strings and Markdown content support inline TeX such as `$x^2$`, standalone `$$` blocks and fenced `math` blocks. Lumine renders these locally with MathJax. Signature labels, code samples and documentation marked `plaintext` stay literal.
 
-The signature popup and the hover overlay share one slot: showing a signature replaces a visible hover, and vice versa.
+Each editor window shows one popup at a time. When the active parameter changes, Hover updates the label and documentation together. Unchanged documentation retains its scroll position. A different description starts at the top.
+
+Dismissal and superseding requests stop Hover from waiting for the result. A provider can still finish its own work. Hover ignores late results.
 
 A provider that throws logs to the console and shows nothing.
 
 ## Teardown
 
-`consumeHoverSignature` returns a `Disposable` that removes the provider. Return it from your consumer method.
+`consumeHoverSignature` returns a `Disposable` that removes the registration. Removing the last registration of a provider dismisses its visible signatures and retires its pending requests in every window.
 
 ## Versioning
 
