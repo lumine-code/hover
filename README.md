@@ -42,6 +42,8 @@ Trace follows the mouse pointer and requests documentation when it rests over a 
 
 Pressing the mouse in the editor cancels pending documentation. Trace pauses during a drag and resumes when the pointer moves away from the release point, leaving the selected text visible. You can still request documentation explicitly.
 
+When the show and hide delays are equal and positive, moving directly to another symbol can keep the previous tooltip visible for up to 32 ms longer. This lets a quick reply replace it without a blank frame. Continuous movement keeps the original hide deadline. A slower reply can still open a tooltip if the pointer stays on its new target.
+
 Enable `hover.statusBar` to show a light bulb icon on the right side of the status bar. It is hidden by default. The icon indicates the shared workspace trace mode. Left-click toggles mouse tracing, and right-click opens a menu with the same Mouse Hover Tooltips switch.
 
 Both overlays prefer the space above the source line when opening and fall back when window edges or other overlays leave too little room. The chosen side stays fixed while the overlay is open; reopening evaluates the available space again. A wheel gesture closes the panel unless the pointer is over a panel with scrollable content. Scrollable content keeps wheel events inside its panel, including at the beginning and end. A panel without scrollable content lets the wheel reach the editor as it closes. Wheel gestures reaching the source editor also cancel pending hover requests, even when the editor cannot scroll further.

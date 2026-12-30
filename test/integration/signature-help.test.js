@@ -186,7 +186,13 @@ describe("signature help", () => {
   for (const reason of ["wheel", "dismiss", "provider removal", "tab switch"]) {
     it(`stops waiting for an unresponsive provider on ${reason}`, async () => {
       const reply = Promise.withResolvers();
-      const lease = mainModule.consumeHoverSignature({ getSignature: () => reply.promise });
+      let signal;
+      const lease = mainModule.consumeHoverSignature({
+        getSignature(_editor, _point, _context, options) {
+          signal = options.signal;
+          return reply.promise;
+        },
+      });
       let done = false;
       try {
         const request = mainModule.overlayManager.toggleSignatureHelp(editor).then(() => {
@@ -194,12 +200,14 @@ describe("signature help", () => {
         });
         await microtasks();
         assert.equal(done, false);
+        assert.equal(signal.aborted, false);
         if (reason === "wheel")
           editorView.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1 }));
         else if (reason === "dismiss") lumine.commands.dispatch(editorView, "hover:dismiss");
         else if (reason === "tab switch") await lumine.workspace.open();
         else lease.dispose();
         await microtasks();
+        assert.ok(signal.aborted, "Notify the provider to cancel the server request");
         assert.ok(done, "The command should finish without waiting for the server");
         reply.resolve({ signatures: [{ label: "obsolete()" }] });
         await request;
@@ -392,17 +400,12 @@ describe("signature help", () => {
 
     assert.deepEqual(globalThis.callArgs(read), [[new Range([0, 4], [0, 5])]]);
     assert.equal(snapshot.mock.callCount(), 0);
-    assert.deepEqual(globalThis.callArgs(provider.getSignature), [
-      [
-        editor,
-        new Point(0, 5),
-        {
-          triggerKind: 2,
-          triggerCharacter: ")",
-          isRetrigger: false,
-        },
-      ],
-    ]);
+    assert.equal(provider.getSignature.mock.callCount(), 1);
+    const [source, point, context, options] = provider.getSignature.mock.calls[0].arguments;
+    assert.ok(source === editor, "Use the editor that skipped the closer");
+    assert.deepEqual(point, new Point(0, 5));
+    assert.deepEqual(context, { triggerKind: 2, triggerCharacter: ")", isRetrigger: false });
+    assert.equal(options.signal.aborted, false);
     await microtasks();
   });
 

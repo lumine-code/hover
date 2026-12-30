@@ -33,6 +33,7 @@ type SignatureProvider = {
     editor: TextEditor,
     position: Point,
     context: SignatureContext,
+    options?: { signal?: AbortSignal },
   ): Promise<SignatureHelp | null> | SignatureHelp | null;
   grammarScopes?: string[] | Set<string>;
   priority?: number;
@@ -105,7 +106,7 @@ Documentation strings and Markdown content support inline TeX such as `$x^2$`, s
 
 Each editor window shows one popup at a time. When the active parameter changes, Hover updates the label and documentation together. Unchanged documentation retains its scroll position. A different description starts at the top.
 
-Dismissal and superseding requests stop Hover from waiting for the result. A provider can still finish its own work. Hover ignores late results.
+Dismissal and superseding requests abort `options.signal`. Forward it to session discovery and the request transport. Keep the signal separate from the LSP context sent to the server. Providers that accept only the first three arguments continue to work. Hover ignores late results.
 
 A provider that throws logs to the console and shows nothing.
 

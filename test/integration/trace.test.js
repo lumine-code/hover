@@ -98,7 +98,7 @@ describe("trace mode", () => {
     addHoverProvider(hover);
     const at = movePointerTo(pixelFor([0, 0]));
     const manager = mainModule.overlayManager;
-    const record = t.mock.method(manager, "recordPointer");
+    const record = t.mock.method(manager.pointer, "record");
     const distance = Math.round(editor.getDefaultCharWidth() * 2);
     pointerEvent(at, "mousedown", 1);
     try {
@@ -199,7 +199,7 @@ describe("trace mode", () => {
       assert.equal(read.mock.callCount(), 1);
       const item = overlayItem(editor);
       assert.ok(item);
-      const timer = t.mock.method(mainModule.overlayManager.mouseMoveTimer, "schedule");
+      const timer = t.mock.method(mainModule.overlayManager.pointer.timer, "schedule");
       read.mock.resetCalls();
       for (let i = 0; i < 80; i++) pointerEvent(at, "mousemove", 0, i % 4);
       assert.equal(read.mock.callCount(), 1);
@@ -343,6 +343,77 @@ describe("trace mode", () => {
       } finally {
         selection.removeAllRanges();
       }
+    });
+
+    it("replaces a tooltip without an empty frame when both deadlines match", async (t) => {
+      lumine.config.set("hover.hideDelay", showDelay);
+      const reply = Promise.withResolvers();
+      const help = t.mock.fn((_editor, position) =>
+        position.column < 4 ? { contents: { kind: "plaintext", value: "old" } } : reply.promise,
+      );
+      addHoverProvider(help);
+      movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      await frames();
+      const old = overlayItem(editor);
+      const at = movePointerTo(pixelFor([0, 6]));
+      timers.tick(showDelay / 2);
+      // Repainting at the same coordinates must not restart the delay.
+      pointerEvent(at, "mousemove", 0);
+      timers.tick(showDelay / 2);
+      await microtasks();
+      assert.equal(help.mock.callCount(), 2);
+      assert.ok(
+        old.isConnected && overlayItem(editor) === old,
+        "Keep the old answer while waiting",
+      );
+      await frames(1);
+      assert.ok(old.isConnected && old.textContent.includes("old"));
+      reply.resolve({ contents: { kind: "plaintext", value: "replacement" } });
+      await microtasks();
+      await frames(1);
+      const next = overlayItem(editor);
+      assert.ok(next.isConnected && next.textContent.includes("replacement"));
+      assert.ok(!old.isConnected);
+      timers.tick(showDelay);
+      assert.ok(overlayItem(editor) === next, "The first deadline cannot remove its replacement");
+    });
+
+    it("bounds the wait for a slow replacement without cancelling its lookup", async () => {
+      lumine.config.set("hover.hideDelay", showDelay);
+      const reply = Promise.withResolvers();
+      let signal;
+      addHoverProvider((_editor, position, options) => {
+        if (position.column < 4) return { contents: { kind: "plaintext", value: "first" } };
+        signal = options.signal;
+        return reply.promise;
+      });
+      movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      movePointerTo(pixelFor([0, 6]));
+      timers.tick(showDelay);
+      await microtasks();
+      timers.tick(32);
+      assert.equal(overlayItem(editor), null);
+      assert.equal(signal.aborted, false);
+      reply.resolve({ contents: { kind: "plaintext", value: "second" } });
+      await microtasks();
+      assert.ok(overlayItem(editor).textContent.includes("second"));
+    });
+
+    it("does not extend the original hide deadline during continuous motion", async () => {
+      lumine.config.set("hover.hideDelay", showDelay);
+      addHoverProvider(() => ({ contents: { kind: "plaintext", value: "first" } }));
+      movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      movePointerTo(pixelFor([0, 6]));
+      timers.tick(showDelay - 1);
+      movePointerTo(pixelFor([0, 7]));
+      timers.tick(1);
+      assert.equal(overlayItem(editor), null);
     });
 
     it("lets a new lookup finish after the old tooltip reaches its hide deadline", async () => {

@@ -523,4 +523,29 @@ describe("shared context help lifecycle", () => {
     assert.equal(item.querySelector(".hover-open-documentation"), null);
     assert.equal(overlayItem(editor), item);
   });
+
+  it("disconnects retired tooltip events and panel actions before another result takes over", async (t) => {
+    const pending = Promise.withResolvers();
+    const show = t.mock.fn(() => pending.promise);
+    disposables.add(mainModule.consumeContextHelpPanel({ show }));
+    addHoverProvider((_editor, position) => ({
+      contents: { kind: "plaintext", value: "column " + position.column },
+    }));
+    const manager = mainModule.overlayManager;
+    await manager.showHoverOverlay(editor, new Point(0, 0));
+    const first = overlayItem(editor);
+    const button = first.querySelector(".hover-open-documentation");
+    button.click();
+    await manager.showHoverOverlay(editor, new Point(0, 1));
+    const second = overlayItem(editor);
+    pending.resolve({ destroyed: false });
+    await microtasks();
+    button.click();
+    assert.equal(show.mock.callCount(), 1);
+    first.dispatchEvent(new MouseEvent("mouseenter"));
+    assert.equal(manager.pointer.overOverlay, false);
+    first.dispatchEvent(new MouseEvent("mouseleave"));
+    assert.ok(overlayItem(editor) === second, "The old action cannot dismiss a new result");
+    assert.equal(manager.hideTimer.timeout, null);
+  });
 });
