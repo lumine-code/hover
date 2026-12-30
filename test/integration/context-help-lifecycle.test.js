@@ -40,6 +40,52 @@ it("clears signatures for None and stops both signature and hover provider reque
   assert.equal(help.mock.callCount(), 0);
 });
 describe("shared context help lifecycle", () => {
+  for (const dismiss of [false, true]) {
+    it(`keeps the previous answer intact until ${dismiss ? "early dismissal" : "the replacement render"}`, async () => {
+      const released = [];
+      addHoverProvider((_editor, position) => ({
+        contents: {
+          render() {
+            const element = document.createElement("div");
+            element.textContent = "answer " + position.column;
+            return { element, dispose: () => released.push(position.column) };
+          },
+        },
+      }));
+      const manager = mainModule.overlayManager;
+      editorView.setUpdatedSynchronously(false);
+      await manager.showHoverOverlay(editor, new Point(0, 0));
+      await frames();
+      const first = overlayItem(editor);
+      assert.ok(first.isConnected);
+      await manager.showHoverOverlay(editor, new Point(0, 1));
+      assert.ok(
+        first.isConnected && first.inert && first.textContent.includes("answer 0"),
+        "Keep the displayed answer through measurement",
+      );
+      const middle = overlayItem(editor);
+      await manager.showHoverOverlay(editor, new Point(0, 2));
+      // Measuring the next column can flush the intermediate decoration.
+      // Exactly one intact answer must bridge the gap to the next paint.
+      const visible = [first, middle].filter((item) => item.isConnected);
+      assert.equal(visible.length, 1);
+      const index = visible[0] === first ? 0 : 1;
+      assert.ok(visible[0].inert && visible[0].textContent.includes("answer " + index));
+      assert.deepEqual(released, [1 - index]);
+      if (dismiss) manager.unmountOverlay();
+      await frames();
+      assert.ok(!first.isConnected);
+      if (!dismiss) {
+        const last = overlayItem(editor);
+        assert.ok(last.isConnected && last.textContent.includes("answer 2"));
+        assert.deepEqual(released.sort(), [0, 1]);
+        manager.unmountOverlay();
+      }
+      assert.deepEqual(released.sort(), [0, 1, 2]);
+      assert.equal(manager.retiredContent, null);
+    });
+  }
+
   it("switches directly from the signature to documentation at the same caret", async () => {
     addSignatureProvider();
     addHoverProvider(() => ({ contents: { kind: "plaintext", value: "documentation" } }));

@@ -416,6 +416,37 @@ describe("trace mode", () => {
       assert.equal(overlayItem(editor), null);
     });
 
+    it("rechecks a replaced token at rest but never looks through another surface", async (t) => {
+      const help = t.mock.fn(() => null);
+      addHoverProvider(help);
+      const line = editorView.querySelector('.line[data-screen-row="0"]');
+      const box = editorView.querySelector(".lines").getBoundingClientRect();
+      const options = {
+        bubbles: true,
+        clientX: box.left + inside.left,
+        clientY: box.top + inside.top,
+      };
+      let hit = line;
+      const lookup = t.mock.method(document, "elementFromPoint", () => hit);
+      for (const next of [
+        line,
+        editorView.querySelector(".gutter-container"),
+        document.body,
+        null,
+      ]) {
+        hit = next;
+        const token = document.createElement("span");
+        line.appendChild(token);
+        token.dispatchEvent(new MouseEvent("mousemove", options));
+        token.remove();
+        timers.tick(showDelay);
+        await microtasks();
+      }
+      assert.equal(lookup.mock.callCount(), 4);
+      assert.equal(help.mock.callCount(), 1);
+      assert.ok(help.mock.calls[0].arguments[1].isEqual([0, 1]));
+    });
+
     it("lets a new lookup finish after the old tooltip reaches its hide deadline", async () => {
       lumine.config.set("hover.hideDelay", showDelay + 10);
       const next = Promise.withResolvers();
