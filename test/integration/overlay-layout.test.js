@@ -243,7 +243,7 @@ for (const type of ["hover", "signature-help"]) {
       assert.equal(overlayItem(editor), null);
     });
 
-    it("blocks wheel events over padding and siblings when a descendant can scroll", () => {
+    it("blocks wheel events over padding and siblings when a descendant can scroll", (t) => {
       const scroller = document.createElement("div");
       scroller.style.height = "25px";
       scroller.style.width = "100px";
@@ -259,6 +259,7 @@ for (const type of ["hover", "signature-help"]) {
       assert.equal(content.scrollWidth, content.clientWidth);
       assert.ok(scroller.scrollHeight > scroller.clientHeight);
 
+      const walk = t.mock.method(document, "createTreeWalker");
       for (const target of [tall, sibling, content, item]) {
         for (const [scrollTop, deltaY] of [
           [0, -100],
@@ -269,6 +270,7 @@ for (const type of ["hover", "signature-help"]) {
           assert.equal(editorWheel.mock.callCount(), 0);
         }
       }
+      assert.equal(walk.mock.calls.filter(({ arguments: [root] }) => root === item).length, 1);
       assert.equal(overlayItem(editor), item);
 
       scroller.style.overflowY = "hidden";

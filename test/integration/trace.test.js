@@ -21,6 +21,7 @@ let editor,
   addRegisteredEditor,
   pixelFor,
   movePointerTo,
+  selectTooltipContents,
   pointerHitTesting,
   dispose;
 beforeEach(async (t) => {
@@ -36,6 +37,7 @@ beforeEach(async (t) => {
     addRegisteredEditor,
     pixelFor,
     movePointerTo,
+    selectTooltipContents,
     pointerHitTesting,
     dispose,
   } = await openHover(t));
@@ -178,6 +180,177 @@ describe("trace mode", () => {
       assert.ok(editorView.getScrollLeft() > 0);
     }
 
+    it("projects only the resting pointer and skips repeat work inside the open symbol", async (t) => {
+      const help = t.mock.fn(() => ({
+        range: [
+          [0, 0],
+          [0, 3],
+        ],
+        contents: { kind: "plaintext", value: "first" },
+      }));
+      addHoverProvider(help);
+      const read = t.mock.method(editorView.getComponent(), "pixelPositionForMouseEvent");
+      const at = movePointerTo(inside);
+      for (let i = 0; i < 80; i++) pointerEvent(at, "mousemove", 0, i % 4);
+      assert.equal(read.mock.callCount(), 0);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.equal(read.mock.callCount(), 1);
+      const item = overlayItem(editor);
+      assert.ok(item);
+      const timer = t.mock.method(mainModule.overlayManager.mouseMoveTimer, "schedule");
+      pointerEvent(at, "mousemove", 0, 1);
+      pointerEvent(at, "mousemove", 0, 2);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.equal(timer.mock.callCount(), 0);
+      assert.equal(help.mock.callCount(), 1);
+      assert.ok(overlayItem(editor) === item, "The same symbol keeps its tooltip");
+    });
+
+    it("aborts the old lookup on movement and ignores a late reply", async () => {
+      const old = Promise.withResolvers();
+      let signal;
+      addHoverProvider((_editor, position, context) => {
+        if (position.column > 3) return { contents: { kind: "plaintext", value: "new" } };
+        signal = context.signal;
+        return old.promise;
+      });
+      const at = movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      pointerEvent(at, "mousemove", 0);
+      assert.equal(signal.aborted, false);
+      movePointerTo(pixelFor([0, 6]));
+      assert.ok(signal.aborted);
+      timers.tick(showDelay);
+      await microtasks();
+      old.resolve({ contents: { kind: "plaintext", value: "old" } });
+      await microtasks();
+      assert.ok(overlayItem(editor).textContent.includes("new"));
+    });
+
+    it("resolves the next character when the provider supplied only a point", async () => {
+      lumine.config.set("hover.hideDelay", showDelay * 2);
+      addHoverProvider((_editor, point) => ({
+        contents: { kind: "plaintext", value: "column " + point.column },
+      }));
+      for (const column of [1, 2]) {
+        movePointerTo(pixelFor([0, column]));
+        timers.tick(showDelay);
+        await microtasks();
+        assert.ok(overlayItem(editor).textContent.includes("column " + column));
+      }
+    });
+
+    it("keeps selected documentation when resting on a different symbol", async (t) => {
+      const help = t.mock.fn(() => ({ contents: { kind: "plaintext", value: "read me" } }));
+      addHoverProvider(help);
+      movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      editorView.getComponent().updateSync();
+      const item = overlayItem(editor);
+      const selection = selectTooltipContents();
+      try {
+        assert.ok(!selection.isCollapsed);
+        movePointerTo(pixelFor([0, 6]));
+        timers.tick(showDelay * 2);
+        await microtasks();
+        assert.equal(help.mock.callCount(), 1);
+        assert.ok(overlayItem(editor) === item, "Keep the selected tooltip");
+      } finally {
+        selection.removeAllRanges();
+      }
+    });
+
+    it("lets a new lookup finish after the old tooltip reaches its hide deadline", async () => {
+      lumine.config.set("hover.hideDelay", showDelay + 10);
+      const next = Promise.withResolvers();
+      let signal;
+      addHoverProvider((_editor, position, context) => {
+        if (position.column <= 3) return { contents: { kind: "plaintext", value: "first" } };
+        signal = context.signal;
+        return next.promise;
+      });
+      movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.ok(overlayItem(editor).textContent.includes("first"));
+      movePointerTo(pixelFor([0, 6]));
+      timers.tick(showDelay);
+      await microtasks();
+      timers.tick(10);
+      assert.equal(overlayItem(editor), null);
+      assert.equal(signal.aborted, false);
+      next.resolve({ contents: { kind: "plaintext", value: "second" } });
+      await microtasks();
+      assert.ok(overlayItem(editor).textContent.includes("second"));
+    });
+
+    it("replaces adjacent ranges that share one endpoint", async () => {
+      lumine.config.set("hover.hideDelay", showDelay * 2);
+      addHoverProvider((_editor, position) => {
+        const first = position.column < 3;
+        return {
+          range: first
+            ? [
+                [0, 0],
+                [0, 3],
+              ]
+            : [
+                [0, 3],
+                [0, 8],
+              ],
+          contents: { kind: "plaintext", value: first ? "first" : "second" },
+        };
+      });
+      movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.ok(overlayItem(editor).textContent.includes("first"));
+      movePointerTo(pixelFor([0, 6]));
+      timers.tick(showDelay);
+      await microtasks();
+      timers.tick(showDelay);
+      assert.ok(overlayItem(editor)?.textContent.includes("second"));
+    });
+
+    for (const action of ["key", "wheel"]) {
+      it(`ignores stationary moves after a ${action} interrupts a delay or lookup`, async (t) => {
+        const reply = Promise.withResolvers();
+        const help = t.mock.fn(() => reply.promise);
+        addHoverProvider(help);
+        const interrupt = () =>
+          editorView.dispatchEvent(
+            action === "key"
+              ? new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })
+              : new WheelEvent("wheel", { bubbles: true, deltaY: 1 }),
+          );
+        const at = movePointerTo(inside);
+        interrupt();
+        pointerEvent(at, "mousemove", 0);
+        timers.tick(showDelay);
+        await microtasks();
+        assert.equal(help.mock.callCount(), 0);
+        pointerEvent(at, "mousemove", 0, 2);
+        timers.tick(showDelay);
+        await microtasks();
+        assert.equal(help.mock.callCount(), 1);
+        interrupt();
+        assert.ok(help.mock.calls[0].arguments[2].signal.aborted);
+        reply.resolve({ contents: { kind: "plaintext", value: "docs" } });
+        pointerEvent(at, "mousemove", 0, 2);
+        timers.tick(showDelay);
+        await microtasks();
+        assert.equal(overlayItem(editor), null);
+        pointerEvent(at, "mousemove", 0, 3);
+        timers.tick(showDelay);
+        await microtasks();
+        assert.ok(overlayItem(editor)?.textContent.includes("docs"));
+      });
+    }
+
     it("keeps the tooltip being read when a different row's answer arrives late", async () => {
       const reply = Promise.withResolvers();
       let signal;
@@ -211,6 +384,34 @@ describe("trace mode", () => {
       timers.tick(showDelay);
       await microtasks();
       assert.equal(help.mock.callCount(), 0);
+    });
+
+    it("retires a pending answer when an editor hides without detaching", async () => {
+      const reply = Promise.withResolvers();
+      let signal;
+      addHoverProvider((_editor, _position, context) => {
+        signal = context.signal;
+        return reply.promise;
+      });
+      const component = editorView.getComponent();
+      component.didShow();
+      movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.equal(signal.aborted, false);
+      component.didHide();
+      assert.ok(editorView.isConnected);
+      assert.ok(signal.aborted);
+      component.didShow();
+      reply.resolve({ contents: { kind: "plaintext", value: "hidden" } });
+      await microtasks();
+      assert.equal(overlayItem(editor), null);
+      movePointerTo(inside);
+      timers.tick(showDelay);
+      await microtasks();
+      assert.ok(overlayItem(editor));
+      component.didHide();
+      assert.equal(overlayItem(editor), null);
     });
 
     it("abandons a provider answer for the previous row and accepts a fresh move", async () => {
@@ -539,13 +740,17 @@ describe("trace mode", () => {
 
   it("toggles once from workspace descendants without notifications when the icon is hidden", (t) => {
     t.mock.method(lumine.notifications, "addInfo", () => {});
+    const checked = () =>
+      lumine.commands.getCommandState("hover:toggle-trace", { target: editorView }).checked;
     lumine.commands.dispatch(editorView, "hover:toggle-trace");
     assert.equal(mainModule.overlayManager.trace, false);
+    assert.equal(checked(), false);
     assert.equal(lumine.notifications.addInfo.mock.callCount(), 0);
     assert.equal(lumine.config.get("hover.trace"), true);
 
     lumine.commands.dispatch(lumine.views.getView(lumine.workspace), "hover:toggle-trace");
     assert.equal(mainModule.overlayManager.trace, true);
+    assert.equal(checked(), true);
     assert.equal(lumine.notifications.addInfo.mock.callCount(), 0);
   });
 

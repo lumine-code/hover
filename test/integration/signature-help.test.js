@@ -1,7 +1,13 @@
 const { describe, it, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const { Point, Range } = require("lumine");
-const { overlayDecorations, microtasks, openHover } = require("./hover-fixture");
+const {
+  frames,
+  overlayDecorations,
+  overlayItem,
+  microtasks,
+  openHover,
+} = require("./hover-fixture");
 
 let editor, editorView, mainModule, addSignatureProvider, dispose;
 beforeEach(async (t) => {
@@ -44,6 +50,83 @@ it("reads only the signature trigger character from a source-backed bulk change"
   });
 });
 describe("signature help", () => {
+  it("keeps the mounted documentation when only the active parameter changes", async (t) => {
+    const signature = {
+      label: "add(first, second)",
+      parameters: [{ label: "first" }, { label: [11, 17] }],
+      documentation: { kind: "markdown", value: "**Example**\n\n".repeat(30) },
+    };
+    addSignatureProvider({ getSignature: () => ({ signatures: [signature] }) });
+    editor.setCursorBufferPosition([0, 3]);
+    editor.insertText("(");
+    await microtasks();
+    await frames(3);
+    const item = overlayItem(editor);
+    const view = item.querySelector(".hover-overlay-view");
+    const markdown = item.querySelector("strong");
+    assert.ok(markdown);
+    assert.equal(item.querySelector(".hover-active-parameter").textContent, "first");
+    view.scrollTop = 55;
+    assert.ok(view.scrollTop > 0);
+    const offset = view.scrollTop;
+    const render = t.mock.method(lumine.tools.markdown, "render");
+    signature.activeParameter = 1;
+    editor.insertText("1,");
+    await microtasks();
+    await frames();
+    assert.ok(overlayItem(editor) === item && item.isConnected, "Keep the signature panel mounted");
+    assert.ok(item.querySelector("strong") === markdown, "Keep the rendered Markdown");
+    assert.equal(render.mock.callCount(), 0);
+    assert.equal(view.scrollTop, offset);
+    assert.equal(item.querySelector(".hover-active-parameter").textContent, "second");
+    assert.ok(
+      overlayDecorations(editor)[0]
+        .getMarker()
+        .getBufferRange()
+        .isEqual([
+          [0, 6],
+          [0, 6],
+        ]),
+    );
+    signature.documentation.value = "**New**";
+    editor.insertText("2,");
+    await microtasks();
+    assert.equal(overlayItem(editor).querySelector("strong").textContent, "New");
+    signature.documentation.kind = "plaintext";
+    editor.insertText("3,");
+    await microtasks();
+    assert.equal(overlayItem(editor).querySelector("p").textContent, "**New**");
+  });
+
+  it("selects the first highest priority provider and follows live scope changes", async () => {
+    const first = addSignatureProvider();
+    const second = addSignatureProvider();
+    const preferred = addSignatureProvider();
+    const scopes = new Set();
+    preferred.priority = 2;
+    Object.defineProperty(preferred, "grammarScopes", { get: () => scopes });
+    editor.insertText("(");
+    await microtasks();
+    assert.equal(first.getSignature.mock.callCount(), 1);
+    assert.equal(second.getSignature.mock.callCount(), 0);
+    assert.equal(preferred.getSignature.mock.callCount(), 0);
+    scopes.add(editor.getGrammar().scopeName);
+    editor.insertText("(");
+    await microtasks();
+    assert.equal(first.getSignature.mock.callCount(), 1);
+    assert.equal(preferred.getSignature.mock.callCount(), 1);
+  });
+
+  it("retires a pending signature when the cursor moves before the answer", async () => {
+    const reply = Promise.withResolvers();
+    addSignatureProvider({ getSignature: () => reply.promise });
+    const pending = mainModule.overlayManager.toggleSignatureHelp(editor);
+    editor.setCursorBufferPosition([1, 2]);
+    reply.resolve({ signatures: [{ label: "old()" }] });
+    await pending;
+    assert.equal(overlayItem(editor), null);
+  });
+
   it("typesets Markdown summaries and preserves plain parameters, code and literal signature labels", async () => {
     lumine.config.set("hover.includeSignatureDocumentation", true);
     addSignatureProvider({

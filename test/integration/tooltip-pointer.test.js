@@ -124,6 +124,8 @@ describe("with the pointer", () => {
 
   it("retires the tooltip when the pointer leaves the editor", () => {
     editorView.dispatchEvent(new MouseEvent("mouseleave"));
+    // Changing the next lookup's delay must not strand a visible tooltip.
+    lumine.config.set("hover.showDelay", showDelay + 1);
     timers.tick(hideDelay);
     assert.equal(overlayDecorations(editor).length, 0);
   });
